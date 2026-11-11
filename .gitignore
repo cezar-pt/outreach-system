@@ -1,0 +1,86 @@
+# Local secrets; the reviewed, sanitized template is versioned.
+.env
+.env.*
+!.env.example
+.secrets/
+secrets/
+credentials/
+credentials.*
+*.pem
+*.key
+*.p12
+*.pfx
+.aws/
+.ssh/
+.codex/
+.agents/
+
+# Virtual environments (recreate them after moving or copying the project).
+.venv*/
+venv/
+env/
+ENV/
+virtualenv/
+
+# Your configuration (business identity, sender, limits, campaigns, Google OAuth client).
+# Only the placeholder templates are versioned.
+config/*
+!config/*.example.json
+
+# Private business data, contact CSVs, capture evidence, state and generated reports/logs.
+data/
+# The research pack's public source tables (no contacts) are part of the distribution.
+!email-research/data/
+input/
+private-leads/
+output/
+captures/
+reports/
+logs/
+*-review*.html
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.log
+*.log.*
+
+# Backups and archives must remain local.
+backup/
+backups/
+*-backup/
+*-backups/
+*.bak
+*.backup
+*.old
+*.orig
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+
+# Python/test/build caches and local editor/OS state.
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+*.egg-info/
+build/
+dist/
+# The dashboard's prebuilt browser bundle is part of the distribution (checked against its sources).
+!dashboard/dist/
+node_modules/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

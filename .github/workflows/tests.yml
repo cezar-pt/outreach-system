@@ -1,0 +1,47 @@
+name: Tests
+on: [push, pull_request]
+jobs:
+  sqlite:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.lock.txt -r requirements-raster.lock.txt
+      - run: python -m pytest
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: outreach
+          POSTGRES_PASSWORD: ephemeral-ci-only
+          POSTGRES_DB: outreach_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U outreach -d outreach_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      TEST_DATABASE_URL: postgresql+psycopg://outreach:ephemeral-ci-only@127.0.0.1:5432/outreach_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.lock.txt -r requirements-raster.lock.txt
+      - run: python -m pytest
+  dashboard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm ci
+        working-directory: dashboard
+      - run: npm run build
+        working-directory: dashboard
+      # The committed bundle must be the one these sources produce.
+      - run: git diff --exit-code -- dashboard/dist/build-info.json

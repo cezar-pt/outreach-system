@@ -1,0 +1,7 @@
+{
+  "desktop": {"path": "data/mockups/REPLACE-desktop.svg", "sha256": "REPLACE", "alt": "Proposed dashboard, desktop view (demo data)"},
+  "mobile": {"path": "data/mockups/REPLACE-mobile.svg", "sha256": "REPLACE", "alt": "Proposed dashboard, mobile view (demo data)"},
+  "description": "What the mockup shows, in one or two sentences.",
+  "provenance": "Who drew it and from which information.",
+  "intro": "The mockup below shows the idea with demo data."
+}

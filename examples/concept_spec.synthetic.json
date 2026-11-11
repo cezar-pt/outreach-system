@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "template": "product-enquiry-v1",
+  "lead_id": "00000000-0000-4000-8000-000000000001",
+  "lead_revision": 1,
+  "source_review": {
+    "reviewer": "Replace with actual source reviewer; human concept approval remains separate",
+    "limitations": [
+      "Synthetic format example only. Replace IDs and quotes with verified saved evidence; this example cannot render against the real pilot database."
+    ]
+  },
+  "proposal": {
+    "title": "Find equipment for your application",
+    "rationale": "A proposed way to prepare an equipment enquiry for team review; no claim about current internal operations.",
+    "categories": [
+      {
+        "label": "Refrigeration equipment",
+        "evidence_id": "00000000-0000-4000-8000-000000000002",
+        "quote": "Refrigeration equipment and cooking equipment."
+      },
+      {
+        "label": "Cooking equipment",
+        "evidence_id": "00000000-0000-4000-8000-000000000002",
+        "quote": "Refrigeration equipment and cooking equipment."
+      }
+    ]
+  }
+}

@@ -1,0 +1,116 @@
+{
+  "files": {
+    "LICENSE-Fraunces.txt": {
+      "bytes": 4382,
+      "licence_text": true,
+      "sha256": "d207c20a95f9fa0d128cac0270f0191e54dc0c0a28dcf7cba9dce54484275b51"
+    },
+    "LICENSE-Inter.txt": {
+      "bytes": 4375,
+      "licence_text": true,
+      "sha256": "426ef06df3fa0af49e84ec5c89908fa9234a756e6872deeae0016bb1822f0544"
+    },
+    "LICENSE-LibreBaskerville.txt": {
+      "bytes": 4506,
+      "licence_text": true,
+      "sha256": "6cadc377cec638538c2f27335e1802ecb2643e37cb73f4dba9c46a64895f238a"
+    },
+    "LICENSE-Manrope.txt": {
+      "bytes": 4383,
+      "licence_text": true,
+      "sha256": "d826ab6583b12c26807d8716a545bdbbb672df04f48608a364ba9efdbe501c30"
+    },
+    "fraunces-latin-400-italic.woff2": {
+      "bytes": 22844,
+      "family": "Fraunces",
+      "licence": "LICENSE-Fraunces.txt",
+      "sha256": "1ec8b45b685dff95992e1579b4d16ac8d327ab6e5cc9bb47570b4e4733b4f003"
+    },
+    "fraunces-latin-400-normal.woff2": {
+      "bytes": 17980,
+      "family": "Fraunces",
+      "licence": "LICENSE-Fraunces.txt",
+      "sha256": "fa7949ff6b0094025a72b6cb88c6e6c914dba96d34284fb3fec9c092ebc4f311"
+    },
+    "fraunces-latin-600-normal.woff2": {
+      "bytes": 18120,
+      "family": "Fraunces",
+      "licence": "LICENSE-Fraunces.txt",
+      "sha256": "0a53e3b0f613dc4c06b4b6b673aac53512f89731740527ac7b7cf12594255d43"
+    },
+    "fraunces-latin-700-normal.woff2": {
+      "bytes": 18280,
+      "family": "Fraunces",
+      "licence": "LICENSE-Fraunces.txt",
+      "sha256": "d5fbb3e9e9d09ddc7ff44b3f92c43f2561032246e85f1e41206050bae0c9d1ad"
+    },
+    "inter-latin-400-normal.woff2": {
+      "bytes": 21564,
+      "family": "Inter",
+      "licence": "LICENSE-Inter.txt",
+      "sha256": "2301bb030a2bcaa9c763cc4771bd717aac16709c29eaba00673fcbe7cdf99a59"
+    },
+    "inter-latin-500-normal.woff2": {
+      "bytes": 22760,
+      "family": "Inter",
+      "licence": "LICENSE-Inter.txt",
+      "sha256": "eebf14aba456b89b7e899584e076588a92e422a45b37fb5fa36ce17519a3e8c5"
+    },
+    "inter-latin-600-normal.woff2": {
+      "bytes": 22820,
+      "family": "Inter",
+      "licence": "LICENSE-Inter.txt",
+      "sha256": "3022fadde78fd30c384797bcef8bebc18c96083527a850f62a58d8957a8b208f"
+    },
+    "inter-latin-700-normal.woff2": {
+      "bytes": 22904,
+      "family": "Inter",
+      "licence": "LICENSE-Inter.txt",
+      "sha256": "7b43cb86a0e63bbb55376b4ea60d8cc9527a1421c367aa09962725e0c5140f5f"
+    },
+    "libre-baskerville-latin-400-italic.woff2": {
+      "bytes": 30696,
+      "family": "Libre Baskerville",
+      "licence": "LICENSE-LibreBaskerville.txt",
+      "sha256": "d809e5e194d9762855a81f8e4002da916b66a81ddc4b3fbdaf770ce4aa0fb560"
+    },
+    "libre-baskerville-latin-400-normal.woff2": {
+      "bytes": 27120,
+      "family": "Libre Baskerville",
+      "licence": "LICENSE-LibreBaskerville.txt",
+      "sha256": "6c6c9c3fad669c3d32227f5cc3467735c8211ddcf4f8c184c2e62e7f3ef7af44"
+    },
+    "libre-baskerville-latin-700-normal.woff2": {
+      "bytes": 27976,
+      "family": "Libre Baskerville",
+      "licence": "LICENSE-LibreBaskerville.txt",
+      "sha256": "658cbf469e751ade6d30b701fc7ca00b3403329481955d30acb721ca38b45d99"
+    },
+    "manrope-latin-400-normal.woff2": {
+      "bytes": 14136,
+      "family": "Manrope",
+      "licence": "LICENSE-Manrope.txt",
+      "sha256": "87b933c1d28d9192885d290d1bbef9958dbc346cf05658d5468776c6d1c99e7f"
+    },
+    "manrope-latin-500-normal.woff2": {
+      "bytes": 14068,
+      "family": "Manrope",
+      "licence": "LICENSE-Manrope.txt",
+      "sha256": "43974f76e756e6e5c6bb6e260c493c87eee0be51fc860be66c7b61da5a14046d"
+    },
+    "manrope-latin-600-normal.woff2": {
+      "bytes": 14152,
+      "family": "Manrope",
+      "licence": "LICENSE-Manrope.txt",
+      "sha256": "4b52f2bf3d110469312cbedd409316b145c19be8cb792a17fa6ba91a91ebb23e"
+    },
+    "manrope-latin-700-normal.woff2": {
+      "bytes": 14212,
+      "family": "Manrope",
+      "licence": "LICENSE-Manrope.txt",
+      "sha256": "a97cf33c625a19ecd47ffb685ff3d140fee83b441c4297ccfed3d300e79757a7"
+    }
+  },
+  "note": "SIL Open Font License 1.1 fonts for the isolated mockup renderer (latin subsets, from the fontsource packages named in README.md). Each font file and licence text is pinned by SHA-256; the release builder copies exactly these files byte for byte, and the renderer offers a family only when all its files match.",
+  "version": 1
+}

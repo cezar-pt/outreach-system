@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "config_id": "sender-text-only",
+  "from_email": "REPLACE-with-your-sending-address@example.com",
+  "reply_to": null,
+  "postal_address": "REPLACE with your postal address",
+  "opt_out_text": "Reply to this email to opt out of further messages.",
+  "image_mode": "text_only",
+  "signature": {
+    "path": "data/email-signature/REPLACE-signature.png",
+    "sha256": "REPLACE-with-the-lowercase-SHA-256-of-the-PNG"
+  }
+}

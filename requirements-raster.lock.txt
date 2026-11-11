@@ -1,0 +1,2 @@
+# Optional offline SVG rasterizer; install after requirements.lock.txt.
+resvg-py==0.5.0

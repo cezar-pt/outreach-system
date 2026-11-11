@@ -1,0 +1,29 @@
+{
+  "version": 2,
+  "template": "enquiry-v2",
+  "lead_id": "00000000-0000-4000-8000-000000000001",
+  "lead_revision": 1,
+  "source_review": {
+    "reviewer": "Synthetic format example, not human approval",
+    "limitations": ["Replace fictional IDs and quotations with reviewed saved evidence before use."]
+  },
+  "proposal": {
+    "title": "Tell us what your property needs",
+    "rationale": "A service enquiry concept could help visitors describe their property and the support they are looking for.",
+    "categories": [
+      {"label": "Heating", "evidence_id": "00000000-0000-4000-8000-000000000002", "quote": "Heating and cooling services."},
+      {"label": "Cooling", "evidence_id": "00000000-0000-4000-8000-000000000002", "quote": "Heating and cooling services."}
+    ]
+  },
+  "visual": {
+    "eyebrow": "PROPOSED SERVICE ENQUIRY",
+    "intro": "Choose a service and share the details of your request.",
+    "options_title": "What would you like help with?",
+    "details_title": "Property details",
+    "sample_fields": [
+      {"label": "Property", "value": "Example office building"},
+      {"label": "Request", "value": "Example maintenance enquiry"}
+    ],
+    "action": "Review service enquiry"
+  }
+}

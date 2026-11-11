@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "config_id": "preview-baseline-v1",
+  "subject": {
+    "variant_id": "growth-opportunities-v1",
+    "template": "Growth Opportunities for {business_name}"
+  },
+  "body": {
+    "variant_id": "concise-proposal-v1",
+    "tone": "natural",
+    "length_target_words": {"min": 60, "max": 140},
+    "cta": "Would this direction be useful to discuss?",
+    "personalization": "verified_categories_and_proposal"
+  },
+  "visuals": {
+    "include_in_review": true,
+    "layout": "desktop_mobile",
+    "email_inclusion": "separate_artifacts"
+  }
+}

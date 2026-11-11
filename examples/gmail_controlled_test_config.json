@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "database": "output/gmail-integrations/REPLACE-with-a-new-uuid/integration.db",
+  "artifact_root": ".",
+  "sender_email": "REPLACE-with-your-sending-address@example.com",
+  "mailbox_email": "REPLACE-with-your-sending-address@example.com",
+  "recipient_allowlist": ["REPLACE-with-an-inbox-you-own@example.com"],
+  "campaign": "owned-inbox-test",
+  "lifetime_limit": 1,
+  "window_limit": 1,
+  "window_seconds": 3600,
+  "poll_max_age_seconds": 60,
+  "evidence_kind": "gmail-controlled-test"
+}

@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "provider": "gemini",
+  "tier": "free",
+  "text_model": "gemini-3.5-flash-lite",
+  "thinking_level": "medium",
+  "image_model": null,
+  "api_key_env": "GEMINI_API_KEY",
+  "limits": {
+    "request_timeout_seconds": 240,
+    "max_output_tokens": 24576,
+    "max_model_calls_per_run": 5,
+    "max_images_per_run": 0,
+    "max_cost_usd_per_run": 0.5,
+    "max_runs_per_day": 20,
+    "max_cost_usd_per_day": 2.0,
+    "visual_review_rounds": 1
+  },
+  "mockup_renderer": "html"
+}

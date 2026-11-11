@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "evidence_kind": "gmail-controlled-test",
+  "daily_limit": 20,
+  "window_limit": 1,
+  "window_seconds": 120,
+  "poll_max_age_seconds": 120
+}

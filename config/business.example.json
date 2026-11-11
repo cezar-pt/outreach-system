@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "business_name": "REPLACE with your business name",
+  "website": "https://www.example.com",
+  "sender_name": "REPLACE with the name that signs your emails",
+  "sender_email": "REPLACE-with-your-sending-address@example.com",
+  "phone": "",
+  "sign_off": "Best regards,",
+  "positioning": "REPLACE with what your business does, completing 'We are <business name>, ...' (no final full stop)",
+  "email_language": "English"
+}

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="688" height="360" viewBox="0 0 688 360" role="img">
+  <title>Proposed enquiry dashboard (demo data)</title>
+  <rect x="0" y="0" width="688" height="360" fill="#ffffff"/>
+  <rect x="24" y="24" width="640" height="48" rx="6" fill="#1f3b57"/>
+  <text x="40" y="55" font-family="Arial, sans-serif" font-size="18" font-weight="700" fill="#ffffff">Enquiries</text>
+  <text x="40" y="110" font-family="Arial, sans-serif" font-size="14" fill="#333333">Demo data: Sample Customer, 2 items</text>
+</svg>

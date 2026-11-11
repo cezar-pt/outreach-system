@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "source_spec": {
+    "version": 1,
+    "template": "product-enquiry-v1",
+    "lead_id": "REPLACE-lead-id",
+    "lead_revision": 1,
+    "source_review": {
+      "reviewer": "REPLACE with your name",
+      "limitations": ["Website text only; no conversation with the business yet."]
+    },
+    "proposal": {
+      "title": "Faster equipment enquiries",
+      "rationale": "A proposed guided enquiry form; no claim about current internal operations.",
+      "categories": [
+        {"label": "Refrigeration", "evidence_id": "REPLACE-evidence-id", "quote": "REPLACE exact text containing Refrigeration"},
+        {"label": "Cooking equipment", "evidence_id": "REPLACE-evidence-id", "quote": "REPLACE exact text containing Cooking equipment"}
+      ]
+    }
+  },
+  "email": {
+    "from": "REPLACE-with-your-sending-address@example.com",
+    "subject": "REPLACE subject",
+    "body_text": "Hello REPLACE team,\n\nREPLACE your message.PASTE-REQUIRED-ENDING-HERE"
+  },
+  "signature": {"path": "data/email-signature/REPLACE-signature.png", "sha256": "REPLACE-lowercase-sha256"}
+}
