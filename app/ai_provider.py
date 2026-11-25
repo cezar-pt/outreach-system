@@ -355,6 +355,14 @@ def status(root=ROOT):
                                   'for the Google Cloud project behind this key (ai_free_tier_unavailable). It is not '
                                   'asked again until the dashboard restarts. A new key in the same project does not change '
                                   'this; see Setup → AI concept generation.')
+    from app import identity
+    try:
+        result['positioning'] = identity.positioning_state(root)
+    except identity.IdentityMissing as exc:
+        result['positioning'] = None
+        result['problems'].append(str(exc))
+    if result['positioning'] == 'missing':
+        result['problems'].append(identity.POSITIONING_NEEDED)
     result['ready'] = not result['problems']
     return result
 

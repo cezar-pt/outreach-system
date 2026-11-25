@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { api, setCsrf } from './api';
 import { Button } from './components/ui/Button';
+import { forgetCachedReads } from './components/common';
 import { Input } from './components/ui/Field';
 
 const SessionContext = createContext(null);
@@ -46,6 +47,7 @@ export function SessionProvider({ children }) {
   }, []);
   const signOut = useCallback(async () => {
     await api.del('/session').catch(() => {});
+    forgetCachedReads();
     setCsrf(null);
     setSession({ authenticated: false });
   }, []);

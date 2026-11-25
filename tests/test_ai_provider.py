@@ -375,6 +375,9 @@ def test_key_from_the_windows_user_environment_stays_out_of_the_process_environm
                         lambda name: KEY if name == 'SYNTHETIC_AI_KEY_FOR_TESTS' else '')
     (tmp_path / 'config').mkdir()
     (tmp_path / 'config/ai.json').write_text(json.dumps(FREE))
+    # An installation with earlier AI concepts (the synthetic identity sets no positioning; a new installation would
+    # be asked for one first, tests/test_campaign_settings_checks.py).
+    (tmp_path / 'output/ai-concepts/00000000-0000-4000-8000-000000000001/revisions').mkdir(parents=True)
     state = ai_provider.status(tmp_path)
     assert state['ready'] and state['credential_present'] and state['credential_source'] == 'Windows user environment'
     assert KEY not in json.dumps(state)

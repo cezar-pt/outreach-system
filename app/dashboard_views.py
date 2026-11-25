@@ -1,9 +1,11 @@
 """Read models for the local dashboard, built from the existing services and ledger records.
 
-Everything here only reads. Overview and campaign summaries call ``mailer.status``
-(the same function as ``mail-status``) and the dry-run plan calls ``mailer.send``
-without execution (``mail-send`` without ``--execute``). Other views open the
-ledger through the existing read-only SQLite engine, so a view cannot write.
+Everything here only reads, through read-only SQLite connections, so a view cannot write and takes no write lock.
+Summary views (overview, campaign list, outbox) call ``mailer.status`` / the mailer queue with verify=False: the
+RECORDED state of each message (attempts, authorization and approval records, pacing settings, stops), without
+rebuilding every stored message, so a page costs milliseconds per message instead of 0.1-0.2 s. The campaign page,
+a message's own page and the dry-run plan (``mailer.send`` without execution, as ``mail-send`` without
+``--execute``) verify the exact content, and so does every send before it submits.
 Nothing invents a metric: counts come from stored records, and Gmail API
 acceptance is never reported as inbox delivery.
 """
@@ -103,8 +105,16 @@ def explain_global(blockers):
     return explained
 
 
+RECORDED_READY = ('Approved, and no recorded gate stops it (approval, pacing settings, suppressions, holds, mailbox '
+                  'events, earlier contact). The exact stored content is verified again immediately before it is sent; '
+                  "open the message to verify it now. Mailbox-wide gates (pause, fresh poll, limits) are checked before "
+                  'each submission.')
+
+
 def explain_message(item):
     label, meaning, action = MESSAGE_STATES.get(item.get('status'), (item.get('status'), '', None))
+    if item.get('recorded') and item.get('status') == 'ready':
+        meaning = RECORDED_READY
     return {**item, 'label': label, 'meaning': meaning, 'action': action}
 
 
@@ -141,7 +151,7 @@ def redact(value, key=''):
 
 # ---------------------------------------------------------------- overview and campaigns
 def overview(path):
-    status = mailer.status(path)
+    status = mailer.status(path, verify=False)
     with reading(path) as (conn, root):
         totals = {
             'leads': conn.execute(select(func.count()).select_from(s.leads)).scalar_one(),
@@ -157,7 +167,7 @@ def overview(path):
     coverage = status['mailbox']['coverage']
     return {**status, 'global_blockers_explained': explain_global(status['global_blockers']),
             'coverage_explained': dict(zip(('label', 'meaning'), COVERAGE.get(coverage, (coverage, '')))),
-            'totals': totals, 'recent_log': log, 'delivery_note': DELIVERY_NOTE}
+            'totals': totals, 'recent_log': log, 'delivery_note': DELIVERY_NOTE, 'queue_check': 'recorded'}
 
 
 def targeting(conn):
@@ -178,7 +188,7 @@ def campaigns(path):
     known = {r['campaign'] for r in records}
     result = []
     for record in records:
-        summary = mailer.status(path, record['campaign'])['campaigns'][record['campaign']]
+        summary = mailer.status(path, record['campaign'], verify=False)['campaigns'][record['campaign']]
         result.append({'campaign': record['campaign'], 'purpose': record['purpose'],
                        'target_countries': record['target_countries'], 'recipient': record.get('recipient'),
                        'reviewer': record['reviewer'], 'created_at': record['created_at'], 'registered': True,
@@ -194,15 +204,20 @@ def campaigns(path):
 def campaign(path, name):
     with reading(path) as (conn, root):
         record = next((r for r in targeting(conn) if r['campaign'] == name), None)
-    summary = mailer.status(path, name)
-    detail = summary['campaigns'][name]
-    plan = mailer.send(path, name, limit=500, execute=False)
-    queue = [explain_message(x) for x in plan['queue']]
+    # The page that inspects one campaign shows each message VERIFIED (as the dry-run plan and the mailer see it), in
+    # one pass: it used to verify every message twice (mailer.status, then the dry-run plan).
+    summary = mailer.mailbox_status(path)
+    with mailer.reading_ledger(path) as (conn, root):
+        queue = [explain_message(x) for x in mailer._queue(conn, name, root)]
+    counts = {}
+    for item in queue:
+        counts[item['status']] = counts.get(item['status'], 0) + 1
     return {'campaign': name, 'targeting': record, 'registered': record is not None,
             'sendable_purpose': bool(record) and record['purpose'] in {'commercial', 'requested_test'},
-            'counts': detail['counts'], 'queue': queue,
-            'global_blockers': explain_global(plan['global_blockers']), 'quota': plan['quota'],
-            'limits': summary['limits'], 'paused': summary['paused'], 'mailbox_coverage': plan['mailbox_coverage'],
+            'counts': counts, 'queue': queue, 'queue_check': 'verified',
+            'global_blockers': explain_global(summary['global_blockers']), 'quota': summary['quota'],
+            'limits': summary['limits'], 'paused': summary['paused'],
+            'mailbox_coverage': summary['mailbox']['coverage'],
             'batches': [b for b in batches(path) if b['campaign'] == name], 'delivery_note': DELIVERY_NOTE}
 
 
@@ -213,6 +228,9 @@ def dry_run(path, name, limit):
 
 
 # ---------------------------------------------------------------- outbox and exact messages
+ATTEMPT_DISPLAY = {'accepted': 'Accepted by Gmail API (not confirmed inbox delivery)', 'failed': 'Failed',
+                   'pending': 'Pending (unresolved)', 'unknown': 'Unknown (may have been submitted; reconcile)'}
+
 def _attempts(conn, outbox_id):
     rows = conn.execute(select(s.attempts, s.gmail_attempts.c.result, s.gmail_attempts.c.started_at,
                                s.gmail_attempts.c.finished_at, s.gmail_attempts.c.provider_message_id,
@@ -223,9 +241,7 @@ def _attempts(conn, outbox_id):
     attempts = []
     for row in rows:
         row = dict(row)
-        row['display'] = {'accepted': 'Accepted by Gmail API (not confirmed inbox delivery)',
-                          'failed': 'Failed', 'pending': 'Pending (unresolved)',
-                          'unknown': 'Unknown (may have been submitted; reconcile)'}.get(row['state'], row['state'])
+        row['display'] = ATTEMPT_DISPLAY.get(row['state'], row['state'])
         attempts.append(row)
     return attempts
 
@@ -234,7 +250,7 @@ def _queue_index(conn, root, campaigns_):
     index = {}
     for name in campaigns_:
         try:
-            for item in mailer._queue(conn, name, root):
+            for item in mailer._queue(conn, name, root, verify=False):
                 index[item['outbox_id']] = explain_message(item)
         except (ValueError, KeyError, OSError):
             continue
@@ -249,11 +265,19 @@ def outbox(path):
             .select_from(s.outbox.join(s.leads, s.leads.c.id == s.outbox.c.lead_id))
             .order_by(s.outbox.c.created_at.desc())).mappings()]
         index = _queue_index(conn, root, sorted({r['campaign'] for r in rows}))
+        attempts = {}
+        for row in conn.execute(select(s.attempts.c.outbox_id, s.attempts.c.attempt_number, s.attempts.c.state,
+                                       s.gmail_attempts.c.result)
+                                .select_from(s.attempts.outerjoin(s.gmail_attempts,
+                                                                  s.gmail_attempts.c.attempt_id == s.attempts.c.id))
+                                .order_by(s.attempts.c.attempt_number)).mappings():
+            attempts.setdefault(row['outbox_id'], []).append(
+                {'attempt_number': row['attempt_number'], 'state': row['state'], 'result': row['result'],
+                 'display': ATTEMPT_DISPLAY.get(row['state'], row['state'])})
         for row in rows:
-            attempts = _attempts(conn, row['id'])
-            row['attempts'] = [{k: a[k] for k in ('attempt_number', 'state', 'result', 'display')} for a in attempts]
+            row['attempts'] = attempts.get(row['id'], [])
             row['queue'] = index.get(row['id'])
-    return {'messages': rows, 'delivery_note': DELIVERY_NOTE}
+    return {'messages': rows, 'delivery_note': DELIVERY_NOTE, 'queue_check': 'recorded'}
 
 
 def _parts(data):
@@ -373,14 +397,16 @@ def leads(path):
         from app import recommendations
         recommended = recommendations.history(conn)
         result = []
-        for lead in conn.execute(select(s.leads).order_by(s.leads.c.company)).mappings():
-            lead = dict(lead)
-            decision = conn.execute(select(s.eligibility).where(s.eligibility.c.lead_id == lead['id'])).mappings().one()
+        rows = [dict(r) for r in conn.execute(select(s.leads).order_by(s.leads.c.company)).mappings()]
+        decisions = {r['lead_id']: r for r in conn.execute(select(s.eligibility)).mappings()}
+        related = mailer.related_index(conn, rows)
+        for lead in rows:
+            decision = decisions[lead['id']]  # every contact has its eligibility row
             standing = contact_standing(lead, decision)
             domain = lead['email_key'].rsplit('@', 1)[1]
             suppressed = [x['reason'] for x in suppressions if x['scope'] == 'email' and x['target'] == lead['email_key']
                           or x['scope'] == 'domain' and x['target'] in {domain, lead['domain']}]
-            pending = [e['event_id'] for e in mailer.related(conn, lead)]
+            pending = [e['event_id'] for e in related[lead['id']]]
             result.append({k: lead[k] for k in ('id', 'company', 'email_key', 'contact_name', 'website', 'country',
                                                 'industry', 'revision', 'updated_at')}
                           | {'eligibility': {k: decision[k] for k in ('decision', 'reason', 'evidence', 'reviewer',
@@ -452,8 +478,9 @@ def events(path):
             reviewed.setdefault(review['event_id'], []).append(
                 {'recipient': review['email_key'], 'reviewer': review['reviewer'], 'created_at': review['created_at']})
         concerns = {}
-        for lead in conn.execute(select(s.leads)).mappings():
-            for event in mailer.related(conn, dict(lead)):
+        leads_ = [dict(r) for r in conn.execute(select(s.leads)).mappings()]
+        for lead, found in zip(leads_, mailer.related_index(conn, leads_).values()):
+            for event in found:
                 concerns.setdefault(event['event_id'], []).append(lead['email_key'])
         rows = []
         for event in conn.execute(select(s.mailer_events, s.gmail_mailbox_messages.c.resource_json,
@@ -605,7 +632,7 @@ def configuration(path, settings):
         ledger = None
     return {'identity': shown['identity'], 'derived': shown['derived'],
             'business_config': {'path': str(identity.config_path()), 'sha256': hashlib.sha256(raw).hexdigest()},
-            'senders': senders, 'ledger': ledger, 'limits': mailer.status(path)['limits'],
+            'senders': senders, 'ledger': ledger, 'limits': mailer.mailbox_status(path)['limits'],
             'dashboard': settings, 'brand': branding()}  # built without paths or contents
 
 

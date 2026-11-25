@@ -1,0 +1,11 @@
+{
+  "subject": "A quick question for {{company}}",
+  "body": "[[Hi {{first_name}},||Hello {{company}} team,]]\n\nI'm {{sender_name}} from {{business_name}}. [[{{opening_line}} ]][[I'm getting in touch with {{industry}} businesses in {{location}}.||I'm getting in touch with {{industry}} businesses.||I'm getting in touch to introduce what we do.]]\n\nREPLACE with one or two sentences: the one thing you offer and the practical benefit for the reader. No prices, no attachments.\n\nWould you be open to a short reply or an online meeting to see whether this could be useful for {{company}}?",
+  "variants": [
+    {
+      "name": "contractors",
+      "match": ["roofing", "plumbing", "contractor"],
+      "subject": "A question about scheduling at {{company}}"
+    }
+  ]
+}

@@ -44,7 +44,8 @@ SAFE_NAME = re.compile(r'[^A-Za-z0-9._-]+')
 RAW_UPLOADS = {'/api/uploads': UPLOAD_LIMIT, '/api/mockups': 512 * 1024, '/api/signatures': 2 * 1024 * 1024,
                '/api/ai/assets': 12_000_000}
 # Content-identity changes in config/business.json alter what new messages say (closing, contacts, alt text).
-CONTENT_FIELDS = {'business_name', 'website', 'sender_name', 'phone', 'sign_off', 'signature_text', 'subject_template'}
+CONTENT_FIELDS = {'business_name', 'website', 'sender_name', 'phone', 'sign_off', 'signature_text', 'subject_template',
+                  'show_phone'}
 
 
 class Refused(Exception):
@@ -72,6 +73,40 @@ def _id_list(value, limit, what):
 
 def _optional(value, name, maximum=2000):
     return None if value in (None, '') else _text(value, name, maximum)
+
+
+class SharedReads:
+    """Identical page reads share one computation. A browser abandons a read when the operator leaves the page, but the
+    server cannot stop a read it has started; without this, quick back-and-forth navigation queued many copies of the
+    same summary, and the page the operator ended on waited behind all of them. A read that arrives while the same one
+    is being computed waits for that answer (begun at most one computation earlier). Display reads only: no change and
+    no send gate goes through here."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._running = {}
+
+    def get(self, key, compute):
+        with self._lock:
+            entry = self._running.get(key)
+            owner = entry is None
+            if owner:
+                entry = self._running[key] = {'done': threading.Event(), 'value': None, 'error': None}
+        if not owner:
+            entry['done'].wait()
+            if entry['error'] is not None:
+                raise entry['error']
+            return entry['value']
+        try:
+            entry['value'] = compute()
+            return entry['value']
+        except Exception as exc:
+            entry['error'] = exc
+            raise
+        finally:
+            with self._lock:
+                self._running.pop(key, None)
+            entry['done'].set()
 
 
 class Dashboard:
@@ -103,6 +138,9 @@ class Dashboard:
         self.ai_provider_factory = ai_provider_factory
         # The isolated HTML mockup renderer (tests substitute a stand-in; default: the network-less container).
         self.ai_renderer = ai_renderer
+        # Its readiness for the Automatic campaigns page, probed in the background (see _renderer_readiness).
+        self._renderer_lock, self._renderer_state, self._renderer_probe = threading.Lock(), None, None
+        self.shared = SharedReads()  # page summaries requested again while one is computed share its answer
         try:
             # Read once at start: mailer sends change SEND_MODE inside their own run.
             self.active_countries = Settings.load().active_countries
@@ -139,7 +177,9 @@ class Dashboard:
         except (OSError, ValueError):
             data = {}
         return {'token_file': data.get('token_file'), 'operator': data.get('operator'),
-                'oauth_client_file': data.get('oauth_client_file'), 'oauth_python': data.get('oauth_python')}
+                'oauth_client_file': data.get('oauth_client_file'), 'oauth_python': data.get('oauth_python'),
+                # The sender file (signature and footer) new campaigns use, chosen on the Signature page.
+                'signature_sender': data.get('signature_sender')}
 
     def settings_view(self):
         value = self.settings()
@@ -168,6 +208,11 @@ class Dashboard:
                 value['token_file'] = token
             if 'operator' in body:
                 value['operator'] = _optional(body['operator'], 'Operator name', 255)
+            if 'signature_sender' in body:
+                name = _optional(body['signature_sender'], 'Signature', 200)
+                if name is not None:
+                    views.sender_file(self.root, name)  # KeyError (404) for an unknown sender file
+                value['signature_sender'] = name
             # Existing sign-in files kept outside the project: stored as paths, checked by structure only.
             for key, check in (('oauth_client_file', flow.check_oauth_client), ('oauth_python', flow.check_oauth_python)):
                 if key in body:
@@ -421,7 +466,9 @@ class Dashboard:
             store = self.automation
             store.update_lead(p['campaign'], p['lead_id'], job_id=context.job_id)
             context.log(f"Automatic campaign {p['campaign']}: step {p['stage']} for contact {p['lead_id'][:8]}.")
-            result = automation.prepare(_AutoServices(self, context), store, p['campaign'], p['lead_id'], context.log)
+            # The stage and epoch the scheduler saw: a job queued before a conversion or re-preparation does nothing.
+            result = automation.prepare(_AutoServices(self, context), store, p['campaign'], p['lead_id'], context.log,
+                                        expect_stage=p.get('stage'), expect_epoch=p.get('epoch'))
             context.log(f"Outcome: {result.get('status')}" + (f" - {result['reason']}" if result.get('reason') else '')
                         + (f" (next: {result['next']})" if result.get('next') else ''))
             return result
@@ -447,10 +494,41 @@ class Dashboard:
 
         def auto_mailbox(context, p):
             from app import automation
-            self._require_token_margin()
+            from app.gmail_api import GmailAPIError
+            try:
+                self._require_token_margin()
+            except ValueError:
+                # The sign-in is renewed first: a short, bounded wait (a new read follows it; nothing was read or sent).
+                self.automation.provider_error(GmailAPIError(None, 60), 'mailbox read',
+                                               reason='Waiting for the Gmail sign-in to be renewed; trying again in 60 s')
+                raise
             # One read of the shared mailbox serves every campaign named (older queued jobs name one campaign).
             return automation.mailbox(_AutoServices(self, context), self.automation, p.get('campaigns') or [p['campaign']],
                                       context.log)
+
+        def create_campaign(context, p):
+            from app import campaign_flow
+            return campaign_flow.create(self.automation, self.ledger, self.root, self.state_dir,
+                                        upload_id=p['upload_id'], name=p['campaign'], operator=p['operator'],
+                                        active_countries=self.active_countries, mapping=p.get('mapping'),
+                                        delimiter=p.get('delimiter', ','), template_from=p.get('template_from'),
+                                        request_key=p.get('request_key'), settings=self.settings(), log=context.log)
+
+        def delete_campaign(context, p):
+            from app import campaign_flow
+            campaign = p['campaign']
+            own = lambda job: job['id'] != context.job_id and (
+                (job['params'] or {}).get('campaign') == campaign
+                or campaign in ((job['params'] or {}).get('campaigns') or []))
+
+            def active_jobs():
+                for job in self.runner.list(200, state='queued'):  # nothing new starts for a campaign being deleted
+                    if own(job):
+                        self.runner.cancel(job['id'])
+                return [j for j in self.runner.list(200, state='running') if own(j)]
+
+            return campaign_flow.run_deletion(self.automation, self.ledger, self.root, self.state_dir, campaign,
+                                              active_jobs=active_jobs, log=context.log, check=context.check)
 
         gmail = lambda p: 'mailbox'
         # One step at a time per contact; different contacts of a campaign may be prepared at the same time.
@@ -471,6 +549,10 @@ class Dashboard:
                      restartable=False),
                 Kind('gmail_signin', gmail_signin, lane='signin', scope=lambda p: 'signin', cancel_running=True),
                 Kind('import_csv', import_csv, scope=lambda p: 'upload:' + p['upload_id']),
+                # Creating a campaign imports its upload: the same scope as an import of that upload.
+                Kind('create_campaign', create_campaign, scope=lambda p: 'upload:' + p['upload_id'], group='import_csv',
+                     restartable=False),
+                Kind('delete_campaign', delete_campaign, scope=lambda p: 'delete:' + p['campaign'], restartable=False),
                 Kind('import_draft', import_draft, scope=lambda p: 'draft:' + mailer._hash(mailer._json(p['draft']))),
                 Kind('render_batch', render, scope=lambda p: 'render:' + p['campaign']),
                 Kind('approve_batch', approve, scope=lambda p: 'batch:' + p['batch']),
@@ -618,6 +700,18 @@ class Dashboard:
         return False, ('Gmail sign-in needed: the token is missing or expires within 5 minutes '
                        '(Automatic campaigns: Sign in to Gmail).')
 
+    def gmail_display(self):
+        """(connected, reason) as the pages show the Gmail connection. With persistent access the connection is what
+        counts: its short-lived token is renewed right before any Gmail work (gmail_ready, never inside a send), so a
+        token that lapsed while every campaign was paused is not a connection problem. Display only; the scheduler and
+        every Gmail job still check gmail_ready themselves."""
+        if self.gmail_access.configured():
+            state = self.gmail_access.status()
+            if state.get('state') == 'reconnect_required':
+                return False, 'Gmail must be reconnected: ' + (state.get('reason') or 'the access is no longer valid') + '.'
+            return True, None
+        return self.gmail_ready(refresh=False)
+
     def ai_ready(self):
         """(ready, problem) of AI generation as the generation service checks it: the stand-in provider of a demo or
         test is ready; otherwise the configuration, the SDK and the key (ai_provider.status). Never returns the key."""
@@ -635,11 +729,20 @@ class Dashboard:
         now = now or time.time()
         if self._scheduler_lock is None:
             return []  # only the process holding the workspace's scheduler lock schedules
+        for tomb in self.automation.tombstones(('deleting',)):
+            # A deletion interrupted by a restart, or waiting for a running step, continues (at most once a minute).
+            try:
+                self.runner.submit('delete_campaign', {'campaign': tomb['campaign']}, operator='automation',
+                                   idempotency_key='delete-resume-' + automation.sha(
+                                       f'{tomb["campaign"]}|{tomb["requested_at"]}|{now // 60:.0f}')[:40])
+            except JobRefused:
+                pass  # its deletion job is queued or running
         for campaign in self.automation.campaigns():
             # A configuration or local-limit wait whose condition is gone ends now, not at its recorded deadline;
             # paused campaigns stay paused and the provider cooldown and renderer wait are untouched.
             run = self.automation.run(campaign) or {}
-            if run.get('waiting') and (run.get('waiting_kind') or automation.legacy_wait_kind(run)) in ('config', 'limit'):
+            if run.get('waiting') and (run.get('waiting_kind') or automation.legacy_wait_kind(run)) in ('config', 'limit',
+                                                                                                         'template'):
                 try:
                     automation.refresh_waits(self.automation, self.root, campaign, self.ai_ready, now)
                 except (OSError, ValueError) as exc:
@@ -655,7 +758,9 @@ class Dashboard:
         for campaign in running:
             run = self.automation.run(campaign)
             if not ready and reason != run.get('waiting'):
-                self.automation.set_run(campaign, waiting=reason)
+                # A missing Gmail connection replaces an earlier mailbox problem; reconnecting then reads again.
+                self.automation.set_run(campaign, waiting=reason, **(
+                    {'waiting_kind': None} if run.get('waiting_kind') == automation.MAILBOX_KIND else {}))
             for kind, params, key in automation.plan(self.automation, campaign, now, jobs, self.enable_sending, ready,
                                                      mailbox):
                 if kind == 'auto_mailbox':  # one read of the shared mailbox for every campaign that wants one
@@ -672,6 +777,9 @@ class Dashboard:
             next_send = (self.automation.run(campaign) or {}).get('next_send_at')
             if next_send:
                 due.append(next_send)
+                lead = automation.presend_lead(mailbox)  # wake for the mailbox read that precedes the send slot
+                if lead and next_send - lead > now:
+                    due.append(next_send - lead)
         if readers:
             try:
                 submitted.append(self.runner.submit('auto_mailbox', {'campaigns': sorted(set(running))},
@@ -689,13 +797,16 @@ class Dashboard:
         except (ValueError, OSError) as exc:
             return {'error': str(exc)[:300], 'paused': True}
         backoff = self.automation.mailbox_state()
-        return {**state, 'backoff_until': backoff['backoff_until'], 'backoff_reason': backoff['reason']}
+        return {**state, 'backoff_until': backoff['backoff_until'], 'backoff_reason': backoff['reason'],
+                'backoff_failures': backoff['failures'] or 0}
 
     def automation_view(self):
         from app import ai_mockups, automation, mailer
         ready, reason = self.gmail_ready(refresh=False)
         try:
-            state = mailer.status(self.ledger)
+            # Mailbox-wide state only: verifying every prepared message here (mailer.status) on each 5-second
+            # refresh competed with the sender for the ledger and the interpreter.
+            state = mailer.mailbox_status(self.ledger)
             mailer_state = {'paused': state.get('paused'), 'blockers': state.get('global_blockers'),
                             'limits': state.get('limits'), 'quota': state.get('quota')}
         except (ValueError, OSError) as exc:
@@ -707,6 +818,9 @@ class Dashboard:
                 item['skips'] = automation.skip_report(self.automation, self.ledger, item['campaign'])
             except (ValueError, OSError) as exc:
                 item['skips'] = [{'error': str(exc)[:300]}]
+        for item in campaigns:  # what this campaign's preparation mode needs (template email-only: no AI or renderer)
+            if item['mode'] == 'template_email':
+                item['readiness'] = automation.readiness(self.automation, self.root, None, item['mode'], item['campaign'])
         for item in campaigns:  # when the next message may go, and which limit decides it
             if item['policy'] and any(x['status'] == 'ready' for x in item['leads']):
                 item['send_schedule'] = automation.send_schedule(self.automation, item['campaign'], item['policy'],
@@ -733,18 +847,41 @@ class Dashboard:
                               'ai_limits': automation.daily_limits(self.root),
                               'mailer': mailer_state, 'pacing': pacing},
                 'send_wait': automation.SEND_WAIT,
+                'modes': automation.MODES, 'not_required': list(automation.NOT_REQUIRED),
                 'limits': {k: {'min': v[0], 'max': v[1], 'default': v[2]} for k, v in automation.LIMITS.items()},
                 'fonts': [{'id': f['id'], 'family': f['family']} for f in flow.fonts()]}
 
+    RENDERER_MAX_AGE = 60
+
     def _renderer_readiness(self):
-        """The mockup renderer's readiness as the AI page shows it (cached a minute; never raises)."""
+        """The mockup renderer's readiness as the Automatic campaigns page shows it (never raises). The page never waits
+        for Docker: the probe (docker version, image identity, a no-render container start) can take seconds, so it runs
+        in a background thread; the last result is returned at once, one older than a minute is refreshed behind it, and
+        only the very first request waits a moment for it. Display only: every mockup render checks the renderer
+        itself."""
+        with self._renderer_lock:
+            known = self._renderer_state
+            if (known is None or time.monotonic() - known[0] >= self.RENDERER_MAX_AGE) and (
+                    self._renderer_probe is None or not self._renderer_probe.is_alive()):
+                self._renderer_probe = threading.Thread(target=self._probe_renderer, name='renderer-probe', daemon=True)
+                self._renderer_probe.start()
+            probe = self._renderer_probe
+        if known is None:
+            probe.join(1.5)
+            known = self._renderer_state
+        if known is None:
+            return {'available': False, 'state': 'checking',
+                    'reason': 'Checking the mockup renderer (Docker) in the background; this page refreshes by itself.'}
+        return {k: known[1][k] for k in ('available', 'state', 'reason', 'action', 'image', 'engine', 'detail', 'probed')
+                if k in known[1]}
+
+    def _probe_renderer(self):
         from app import mockup_render
         try:
-            state = mockup_render.renderer_status(self.ai_renderer)
+            state = mockup_render.renderer_status(self.ai_renderer, max_age=0)
         except Exception as exc:  # noqa: BLE001 - a diagnostic never fails the page
             state = {'available': False, 'state': 'unknown', 'reason': f'{type(exc).__name__}: {str(exc)[:300]}'}
-        return {k: state[k] for k in ('available', 'state', 'reason', 'action', 'image', 'engine', 'detail', 'probed')
-                if k in state}
+        self._renderer_state = (time.monotonic(), state)
 
     def link(self):
         return f'http://127.0.0.1:{self.port}/login#token={self.login_token}'
@@ -827,9 +964,9 @@ class Dashboard:
         ledger = self.ledger
         match parts:
             case ['overview'] if method == 'GET':
-                return {**views.overview(ledger), 'session': self.settings_view()}
+                return {**self.shared.get('overview', lambda: views.overview(ledger)), 'session': self.settings_view()}
             case ['automation'] if method == 'GET':
-                return self.automation_view()
+                return self.shared.get('automation', self.automation_view)
             case ['automation'] if method == 'POST':
                 from app import automation
                 return automation.save_policy(self.automation, ledger, self.root, body, self.active_countries)
@@ -837,8 +974,81 @@ class Dashboard:
                 from app import automation
                 if body.get('resume_mailer') not in (None, True, False):
                     raise Refused(400, 'resume_mailer is yes or no.')
-                return automation.start(self.automation, ledger, campaign, body.get('operator'),
-                                        bool(body.get('resume_mailer')))
+                result = automation.start(self.automation, ledger, campaign, self._operator(body),
+                                          bool(body.get('resume_mailer')))
+                self._scheduler_wake.set()  # preparation starts now, not at the next tick
+                return result
+            # ---- the everyday workflow: CSV uploads -> campaigns -> signature (app/campaign_flow.py)
+            case ['uploads', upload_id, 'preview'] if method == 'POST':
+                from app import campaign_flow
+                return campaign_flow.preview(ledger, campaign_flow.upload_path(self.state_dir, upload_id),
+                                             mapping=self._mapping(body), delimiter=self._delimiter(body),
+                                             active_countries=self.active_countries)
+            case ['mail-campaigns'] if method == 'GET':
+                return self.shared.get('mail-campaigns', self.mail_campaigns)
+            case ['mail-campaigns'] if method == 'POST':
+                return self.create_mail_campaign(body)
+            case ['mail-campaigns', campaign] if method == 'GET':
+                from app import campaign_flow
+                ready, reason = self.gmail_display()
+                mailbox = self.mailbox_state()
+                page = campaign_flow.detail(self.automation, ledger, self.root, campaign, mailbox,
+                                            self.enable_sending, ready, self.settings())
+                page['connection'] = {'sending_unlocked': self.enable_sending, 'gmail': {'ready': ready, 'reason': reason}}
+                if mailbox.get('paused'):  # the reason the whole mailbox is paused (only read when it is)
+                    try:
+                        page['mailbox'] = {'paused': True,
+                                           'blockers': mailer.mailbox_status(ledger).get('global_blockers') or []}
+                    except (ValueError, OSError) as exc:
+                        page['mailbox'] = {'paused': True, 'blockers': [str(exc)[:300]]}
+                return page
+            case ['mail-campaigns', campaign, 'recipients'] if method == 'GET':
+                from app import campaign_flow
+                return campaign_flow.recipients(self.automation, ledger, campaign)
+            case ['mail-campaigns', campaign, 'email'] if method == 'POST':
+                from app import campaign_flow, email_templates
+                try:
+                    return campaign_flow.save_email(self.automation, ledger, self.root, campaign,
+                                                    {k: body.get(k) for k in ('subject', 'body', 'variants', 'note')},
+                                                    self._operator(body), self.active_countries, self.settings())
+                except email_templates.TemplateInvalid as exc:
+                    raise Refused(400, f'The email text cannot be used yet: {exc}') from None
+            case ['mail-campaigns', campaign, 'preview'] if method == 'POST':
+                from app import automation, campaign_flow, email_templates
+                draft = body.get('template')
+                if not isinstance(draft, dict):
+                    raise Refused(400, 'template is an object with subject, body and variants.')
+                source = self.automation.source(campaign)
+                ids = None if self.automation.policy(campaign) else (source or {}).get('lead_ids')
+                try:
+                    return automation.preview_template(self.automation, ledger, campaign, body=draft, lead_ids=ids,
+                                                       limit=6)
+                except email_templates.TemplateInvalid as exc:
+                    raise Refused(400, f'The email text cannot be used yet: {exc}') from None
+            case ['mail-campaigns', campaign, 'deletion'] if method == 'GET':
+                from app import campaign_flow
+                return campaign_flow.deletion_plan(self.automation, ledger, self.root, campaign)
+            case ['mail-campaigns', campaign, 'delete'] if method == 'POST':
+                return self.delete_mail_campaign(campaign, body)
+            case ['mail-campaigns', campaign, 'keep'] if method == 'POST':
+                from app import campaign_flow
+                campaign_flow.cancel_deletion(self.automation, campaign)
+                return {'campaign': campaign, 'kept': True}
+            case ['mail-campaigns', campaign, 'check-sends'] if method == 'POST':
+                return self.check_uncertain(campaign, body)
+            case ['mail-campaigns', campaign, 'check-mailbox'] if method == 'POST':
+                # After the operator corrected a mailbox problem: the next tick schedules a new read (progress kept).
+                from app import automation
+                released = automation.check_mailbox(self.automation, self._operator(body))
+                self._scheduler_wake.set()
+                return {'campaign': campaign, 'released': released}
+            case ['signature'] if method == 'GET':
+                from app import campaign_flow
+                return campaign_flow.signature_view(self.root, self.automation, self.settings())
+            case ['signature'] if method == 'POST':
+                return self.save_signature(body)
+            case ['settings', 'overview'] if method == 'GET':
+                return self.settings_overview()
             case ['mailer', 'pacing'] if method == 'GET':
                 return self.mailbox_state()
             case ['mailer', 'pacing'] if method == 'POST':
@@ -848,7 +1058,7 @@ class Dashboard:
                 values = body.get('values')
                 if not isinstance(values, dict):
                     raise Refused(400, 'values is an object of pacing settings.')
-                result = mailer.set_limits(ledger, values, _text(body.get('operator'), 'Your name', 120),
+                result = mailer.set_limits(ledger, values, self._operator(body),
                                            _text(body.get('reason'), 'Reason', 1000))
                 if result.get('changed'):
                     from app import automation
@@ -862,20 +1072,70 @@ class Dashboard:
                 kinds = body.get('kinds')
                 if kinds is not None and (not isinstance(kinds, list) or not all(isinstance(k, str) for k in kinds)):
                     raise Refused(400, 'kinds is a list of skip kinds.')
-                return automation.requeue_skipped(self.automation, ledger, campaign, body.get('operator'),
+                return automation.requeue_skipped(self.automation, ledger, campaign, self._operator(body),
                                                   self.active_countries, kinds=kinds, execute=body['execute'],
                                                   renderer=self.ai_renderer)
-            case ['automation', campaign, 'pause'] if method == 'POST':
+            case ['automation', campaign, 'templates'] if method == 'GET':
+                from app import automation, email_templates
+                me = identity.load()
+                return {'campaign': campaign, 'versions': self.automation.templates(campaign),
+                        'active': ((self.automation.policy(campaign) or {}).get('template') or {}).get('version'),
+                        'starter': email_templates.generic_starter(me), 'syntax': email_templates.describe()}
+            case ['automation', campaign, 'templates'] if method == 'POST':
+                from app import automation, email_templates
+                try:
+                    return automation.save_template(self.automation, campaign, body, body.get('operator'),
+                                                    body.get('note'))
+                except email_templates.TemplateInvalid as exc:
+                    raise Refused(400, f'Template not saved: {exc}') from None
+            case ['automation', campaign, 'templates', 'preview'] if method == 'POST':
+                from app import automation, email_templates
+                draft = body.get('template')
+                version = body.get('version')
+                if draft is not None and not isinstance(draft, dict):
+                    raise Refused(400, 'template is an object with subject, body and variants.')
+                if version is not None and type(version) is not int:
+                    raise Refused(400, 'version is a whole number.')
+                limit = body.get('limit', 8)
+                if type(limit) is not int or not 1 <= limit <= 20:
+                    raise Refused(400, 'limit is a whole number from 1 to 20.')
+                chosen = body.get('lead_ids')  # a campaign without a policy yet: the contacts to preview
+                if chosen is not None and (not isinstance(chosen, list) or len(chosen) > automation.MAX_LEADS
+                                           or not all(isinstance(x, str) for x in chosen)):
+                    raise Refused(400, 'lead_ids is a list of contact ids.')
+                try:
+                    return automation.preview_template(self.automation, ledger, campaign, version=version, body=draft,
+                                                       lead_ids=chosen, limit=limit)
+                except email_templates.TemplateInvalid as exc:
+                    raise Refused(400, f'Template cannot be used: {exc}') from None
+            case ['automation', campaign, 'activate'] if method == 'POST':
                 from app import automation
-                result = automation.pause(self.automation, campaign, body.get('operator'),
-                                          _optional(body.get('reason'), 'Reason', 500))
-                for job in self.runner.list(200):  # queued steps of this campaign do not start after a pause
-                    if job['kind'].startswith('auto_') and job['params'].get('campaign') == campaign and (
-                            job['state'] == 'queued' or (job['state'] == 'running' and job['kind'] == 'auto_send')):
-                        self.runner.cancel(job['id'])  # a send stops at its pacing wait, never mid-submission
-                return result
+                mode_name = body.get('mode')
+                if mode_name not in automation.MODES:
+                    raise Refused(400, 'mode is template_email or ai_mockups.')
+                version = body.get('template_version')
+                if version is not None and type(version) is not int:
+                    raise Refused(400, 'template_version is a whole number.')
+                limits = body.get('limits')
+                if limits is not None and (not isinstance(limits, dict) or not set(limits) <= set(automation.LIMITS)):
+                    raise Refused(400, 'limits names campaign limits only.')
+                return automation.activate(self.automation, ledger, self.root, campaign, self._operator(body),
+                                           mode_name=mode_name, active_countries=self.active_countries,
+                                           template_version=version, sender=body.get('sender') or None, limits=limits,
+                                           confirm=body.get('confirm_campaign'),
+                                           offer=_optional(body.get('offer'), 'What to propose', 2000))
+            case ['automation', campaign, 'convert'] if method == 'POST':
+                from app import automation
+                if body.get('execute') not in (True, False):
+                    raise Refused(400, 'execute is yes or no.')
+                if body['execute']:
+                    return automation.convert(self.automation, ledger, campaign, self._operator(body),
+                                              self.active_countries, execute=True)
+                return automation.conversion_plan(self.automation, ledger, campaign, self.active_countries)
+            case ['automation', campaign, 'pause'] if method == 'POST':
+                return self.pause_campaign(campaign, body)
             case ['campaigns'] if method == 'GET':
-                return {'campaigns': views.campaigns(ledger)}
+                return {'campaigns': self.shared.get('campaigns', lambda: views.campaigns(ledger))}
             case ['campaigns'] if method == 'POST':
                 return self.register_campaign(body)
             case ['campaigns', name] if method == 'GET':
@@ -885,11 +1145,11 @@ class Dashboard:
             case ['campaigns', name, 'send'] if method == 'POST':
                 return self.start_send(_text(name, 'Campaign', 255), body)
             case ['outbox'] if method == 'GET':
-                return views.outbox(ledger)
+                return self.shared.get('outbox', lambda: views.outbox(ledger))
             case ['outbox', identity_] if method == 'GET':
                 return views.message(ledger, identity_)
             case ['leads'] if method == 'GET':
-                return views.leads(ledger)
+                return self.shared.get('leads', lambda: views.leads(ledger))
             case ['suppressions'] if method == 'POST':
                 return mailer.suppress(ledger, _text(body.get('target'), 'Address or domain', 320),
                                        _text(body.get('reason'), 'Reason'), _text(body.get('operator'), 'Operator', 255),
@@ -1009,6 +1269,8 @@ class Dashboard:
                     raise Refused(400, 'Choose a contact.')
                 return ai_html.add_asset(self.root, raw, (query.get('label') or [''])[0], (query.get('source') or [''])[0],
                                          (query.get('private') or ['1'])[0] != '0', lead_id)
+            case ['ai', 'identity'] if method == 'POST':
+                return self.save_ai_identity(body)
             case ['ai', 'briefs'] if method == 'POST':
                 return self.save_brief(None, None, body)
             case ['ai', 'concepts', generation, revision, 'brief'] if method == 'POST':
@@ -1090,6 +1352,171 @@ class Dashboard:
     def _submit(self, kind, params, body):
         return self.runner.submit(kind, params, idempotency_key=body.get('idempotency_key'),
                                   operator=body.get('operator') or self.settings()['operator'])
+
+    # ------------------------------------------------------------ the everyday workflow (app/campaign_flow.py)
+    def _operator(self, body):
+        """The name recorded with a campaign action: the request's, else the one saved under Settings."""
+        value = body.get('operator') or self.settings()['operator']
+        if not isinstance(value, str) or not 2 <= len(value.strip()) <= 120:
+            raise Refused(400, 'Enter your name once under Settings; it is recorded with campaign actions.')
+        return value.strip()
+
+    @staticmethod
+    def _mapping(body):
+        mapping = body.get('mapping') or None
+        if mapping is not None and (not isinstance(mapping, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in mapping.items())):
+            raise Refused(400, 'The column choices must name a field for each chosen column.')
+        return mapping
+
+    @staticmethod
+    def _delimiter(body):
+        delimiter = body.get('delimiter', ',')
+        if delimiter not in (',', ';', '\t', '|'):
+            raise Refused(400, 'The separator is a comma, semicolon, tab or vertical bar.')
+        return delimiter
+
+    def _campaign_jobs(self, campaign, states=('queued',)):
+        found = []
+        for job in self.runner.list(200):
+            params = job['params'] or {}
+            if job['state'] in states and job['kind'] != 'delete_campaign' and (
+                    params.get('campaign') == campaign or campaign in (params.get('campaigns') or [])):
+                found.append(job)
+        return found
+
+    def pause_campaign(self, campaign, body):
+        from app import automation
+        result = automation.pause(self.automation, campaign, self._operator(body),
+                                  _optional(body.get('reason'), 'Reason', 500))
+        for job in self.runner.list(200):  # queued steps of this campaign do not start after a pause
+            if job['kind'].startswith('auto_') and job['params'].get('campaign') == campaign and (
+                    job['state'] == 'queued' or (job['state'] == 'running' and job['kind'] == 'auto_send')):
+                self.runner.cancel(job['id'])  # a send stops at its pacing wait, never mid-submission
+        return result
+
+    def mail_campaigns(self):
+        """The campaign list (recorded state only: summaries never verify messages; every send verifies its own)."""
+        from app import campaign_flow
+        ready, reason = self.gmail_display()
+        mailbox = self.mailbox_state()
+        access = self.gmail_access.status()
+        return {'campaigns': campaign_flow.campaign_list(self.automation, mailbox, self.enable_sending, ready),
+                'template_choices': campaign_flow.template_choices(self.automation),
+                'sending_unlocked': self.enable_sending,
+                'gmail': {'ready': ready, 'reason': reason, 'reconnect': access.get('state') == 'reconnect_required'},
+                'mailer_paused': bool(mailbox.get('paused'))}
+
+    def create_mail_campaign(self, body):
+        from app import campaign_flow
+        upload_id = body.get('upload_id')
+        campaign_flow.upload_path(self.state_dir, upload_id)
+        name = campaign_flow._name(body.get('campaign'))
+        template_from = _optional(body.get('template_from'), 'Email to start from', 255)
+        key = body.get('idempotency_key')
+        if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{32}', key):
+            raise Refused(400, 'Reload the page and press Create campaign again.')
+        existing = self.runner.find(key, 'create_campaign')
+        if existing is not None:  # a repeated click: the job of the first click
+            return existing
+        return self.runner.submit('create_campaign', {
+            'upload_id': upload_id, 'campaign': name, 'operator': self._operator(body),
+            'mapping': self._mapping(body), 'delimiter': self._delimiter(body), 'template_from': template_from,
+            'request_key': key}, idempotency_key=key, operator=self._operator(body))
+
+    def delete_mail_campaign(self, campaign, body):
+        from app import campaign_flow
+        if body.get('confirm') != campaign:
+            raise Refused(400, 'Confirm the deletion of this campaign by its name.')
+        operator = self._operator(body)
+        tomb = campaign_flow.request_deletion(self.automation, self.ledger, campaign, operator)
+        for job in self._campaign_jobs(campaign, ('queued',)) + [
+                j for j in self._campaign_jobs(campaign, ('running',)) if j['kind'] == 'auto_send']:
+            self.runner.cancel(job['id'])  # a send stops at its pacing wait, never mid-submission
+        key = body.get('idempotency_key') or 'delete-' + campaign + '-' + str(int(tomb['requested_at']))
+        try:
+            job = self.runner.submit('delete_campaign', {'campaign': campaign}, idempotency_key=key, operator=operator)
+        except JobRefused:
+            job = None  # its deletion job is already queued or running
+        return {'campaign': campaign, 'state': tomb['state'], 'job': job}
+
+    def check_uncertain(self, campaign, body):
+        """Reconcile this campaign's uncertain sends from Gmail's Sent folder (read only; never resends)."""
+        from app import campaign_flow
+        operator = self._operator(body)
+        with mailer.reading_ledger(self.ledger) as (conn, _):
+            open_ = campaign_flow._uncertain(conn, campaign)
+        jobs = []
+        for attempt in open_:
+            try:
+                jobs.append(self.runner.submit('reconcile_attempt', {
+                    'attempt_id': attempt['id'], 'operator': operator,
+                    'notes': f'Checked from the campaign page of {campaign} (read only; never resends).'},
+                    operator=operator))
+            except JobRefused as exc:
+                raise Refused(409, 'Another mailbox task is running; try again in a minute.', str(exc)) from None
+        return {'campaign': campaign, 'checking': len(jobs), 'jobs': jobs}
+
+    def save_signature(self, body):
+        """The Signature page: business identity fields (config/business.json, with the existing validation, backup
+        and atomic replace) and the footer/banner (a NEW sender file; files are never edited). Unsent prepared emails
+        of every email campaign are prepared again with the new signature; sent emails stay as they were."""
+        from app import campaign_flow
+        operator = self._operator(body)
+        running = [c for c in self.automation.campaigns() if (self.automation.run(c) or {}).get('state') == 'running']
+        if running:
+            raise Refused(409, 'Pause the running campaign(s) first: ' + ', '.join(running) + '. Unsent emails are '
+                               'then prepared again with the new signature.')
+        result = {'identity_changed': [], 'sender': None, 'campaigns': [], 'prepared_again': {}}
+        values = body.get('identity')
+        if values is not None:
+            if not isinstance(values, dict) or set(values) - set(campaign_flow.IDENTITY_FIELDS) - {'show_phone'}:
+                raise Refused(400, 'Provide the signature fields.')
+            raw = json.loads(identity.config_path().read_text(encoding='utf-8'))
+            merged = {**raw, **{k: v for k, v in values.items() if k != 'show_phone'}}
+            if 'show_phone' in values:
+                if values['show_phone'] not in (True, False):
+                    raise Refused(400, 'Phone visibility is yes or no.')
+                merged['show_phone'] = values['show_phone']
+            # An absent optional field and an empty one are the same; an absent show_phone means shown.
+            norm = lambda k, v: (v is not False) if k == 'show_phone' else (v if v not in (None, '') else '')
+            changed = sorted(k for k in set(raw) | set(merged)
+                             if k != 'version' and norm(k, raw.get(k)) != norm(k, merged.get(k)))
+            if changed:
+                self.save_business({'expected_sha256': body.get('expected_sha256'), 'values': merged,
+                                    'acknowledge_reapproval': True})
+                result['identity_changed'] = changed
+                if CONTENT_FIELDS & set(changed):
+                    result['prepared_again'] = campaign_flow.restage_all(
+                        self.automation, self.ledger, operator, 'the signature (business identity) changed')
+        footer = body.get('footer')
+        if footer is not None:
+            view = campaign_flow.signature_view(self.root, self.automation, self.settings())
+            wanted = campaign_flow.sender_changes(view['sender'], footer)
+            if wanted is not None:
+                created = campaign_flow.new_sender(self.root, wanted)
+                self.save_settings({'signature_sender': created['name']})
+                result['sender'] = created['name']
+                result['campaigns'] = campaign_flow.apply_sender(self.automation, self.ledger, self.root,
+                                                                 created['name'], operator, self.active_countries)
+        return {**result, 'signature': campaign_flow.signature_view(self.root, self.automation, self.settings())}
+
+    def settings_overview(self):
+        """The Settings page: connection, sending lock, mailbox pacing and recent problems (no Docker, AI or Gmail
+        request is made for it)."""
+        ready, reason = self.gmail_display()
+        try:
+            state = mailer.mailbox_status(self.ledger)
+            mailer_state = {'paused': state.get('paused'), 'blockers': state.get('global_blockers') or []}
+        except (ValueError, OSError) as exc:
+            mailer_state = {'error': str(exc)[:300], 'paused': True, 'blockers': []}
+        problems = [{'id': j['id'], 'kind': j['kind'], 'state': j['state'], 'error': j.get('error'),
+                     'finished_at': j.get('finished_at'), 'recovery': flow.job_recovery(j)}
+                    for j in self.runner.list(100) if j['state'] in ('failed', 'interrupted')][:8]
+        return {'operator': self.settings()['operator'], 'sending_unlocked': self.enable_sending, 'demo': self.demo,
+                'gmail': {'ready': ready, 'reason': reason, 'access': self.gmail_access.status()},
+                'pacing': self.mailbox_state(), 'mailer': mailer_state, 'scheduler': self.scheduler_state(),
+                'problems': problems}
 
     # ------------------------------------------------------------ actions
     def register_campaign(self, body):
@@ -1401,7 +1828,37 @@ class Dashboard:
         from app import ai_mockups
         cap = ai_mockups.request_cap(self.root)
         return {**state, 'renderer': renderer, 'request_cap': {'limit': cap['limit'], 'used': cap['used']},
-                'validator': mockup_render.VALIDATOR}
+                'validator': mockup_render.VALIDATOR, 'identity': self.ai_identity()}
+
+    def ai_identity(self):
+        """How the AI-assisted mode describes this business (config/business.json positioning and email language)."""
+        try:
+            path = identity.config_path()
+            raw = json.loads(path.read_text(encoding='utf-8'))
+            state = identity.positioning_state(self.root)
+        except (OSError, ValueError) as exc:
+            return {'problem': str(exc)[:300]}
+        return {'positioning': raw.get('positioning') or '', 'email_language': raw.get('email_language') or '',
+                'state': state, 'built_in': identity.DEFAULT_POSITIONING if state == 'legacy' else None,
+                'default_language': identity.DEFAULT_EMAIL_LANGUAGE, 'config_sha256': mailer.sha(path)}
+
+    def save_ai_identity(self, body):
+        """Positioning and email language of the AI-assisted mode, saved with the identity file's own validation,
+        expected-version check and backup (save_business); an empty value removes the field."""
+        values = json.loads(identity.config_path().read_text(encoding='utf-8'))
+        for key in ('positioning', 'email_language'):
+            if key not in body:
+                continue
+            value = body[key]
+            if value is not None and not isinstance(value, str):
+                raise Refused(400, f'{key} is text.')
+            value = (value or '').strip()
+            if value:
+                values[key] = value
+            else:
+                values.pop(key, None)
+        self.save_business({'expected_sha256': body.get('expected_sha256'), 'values': values})
+        return self.ai_identity()
 
     def save_brief(self, generation, revision, body):
         from app import ai_mockups, ai_provider
@@ -1575,6 +2032,14 @@ class Handler(BaseHTTPRequestHandler):
     sys_version = ''
     protocol_version = 'HTTP/1.1'
 
+    def handle(self):
+        try:
+            super().handle()
+        except ConnectionError:
+            # The browser closed a kept-alive connection (it abandons the read of a page that was left) while this
+            # thread waited for its next request: nothing was lost and there is nothing to answer.
+            pass
+
     def log_message(self, format, *args):
         if self.dashboard.debug:
             sys.stderr.write('%s - %s\n' % (self.log_date_time_string(), format % args))
@@ -1735,7 +2200,7 @@ class Handler(BaseHTTPRequestHandler):
             # The same text the CLI prints for a stopped mailer operation (fixed codes, no provider payloads).
             explained = views.explain_error(str(exc))
             return self.send_json(400, {'error': explained['message'], 'hint': explained['hint']})
-        except (BrokenPipeError, ConnectionResetError):
+        except ConnectionError:  # the browser left (BrokenPipe, ConnectionReset, ConnectionAborted): nothing to answer
             return None
         except Exception as exc:  # noqa: BLE001 - never return exception payloads to the browser
             if dashboard.debug:
@@ -1752,12 +2217,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {'authenticated': session is not None,
                                         'csrf': session['csrf'] if session else None,
                                         'brand': views.branding(), 'demo': dashboard.demo,
-                                        'sending_unlocked': dashboard.enable_sending})
+                                        'sending_unlocked': dashboard.enable_sending,
+                                        'operator': dashboard.settings()['operator'] if session else None})
         if self.command == 'POST':
             session, csrf = dashboard.login(body.get('token'))
             cookie = f'{dashboard.cookie_name}={session}; HttpOnly; SameSite=Strict; Path=/'
             return self.send_json(200, {'authenticated': True, 'csrf': csrf, 'brand': views.branding(),
-                                        'demo': dashboard.demo, 'sending_unlocked': dashboard.enable_sending},
+                                        'demo': dashboard.demo, 'sending_unlocked': dashboard.enable_sending,
+                                        'operator': dashboard.settings()['operator']},
                                   {'Set-Cookie': cookie})
         if self.command == 'DELETE':
             with dashboard._session_lock:

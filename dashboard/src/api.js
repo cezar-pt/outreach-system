@@ -9,7 +9,8 @@ export function setCsrf(value) {
 
 export class ApiError extends Error {
   // kind: 'unreachable' (no answer from the dashboard process), 'session' (signed out or expired), 'server'
-  // (an internal error without the usual explanation) or 'refused' (the server explained why).
+  // (an internal error without the usual explanation), 'refused' (the server explained why), 'timeout' (a read got
+  // no answer in time) or 'aborted' (the page no longer needs the answer; never shown).
   constructor(status, message, hint, kind = 'refused') {
     super(message);
     this.status = status;
@@ -34,33 +35,76 @@ function unreachable(method) {
   );
 }
 
-async function request(method, path, body, { raw, contentType } = {}) {
+// How long a page waits for a read before it says so (reads normally answer within a second or two). Changes (POST,
+// PUT, DELETE) are never timed out here: whether they were applied would be unknown.
+export const READ_TIMEOUT_MS = 45000;
+
+// The page to return to after signing in again (kept for this browser tab only).
+export const AFTER_LOGIN = 'outreach.afterLogin';
+let redirecting = false;
+
+function timedOut() {
+  return new ApiError(
+    0,
+    `The dashboard did not answer within ${READ_TIMEOUT_MS / 1000} s.`,
+    'The page keeps the last data it loaded and tries again at its next refresh (or press Retry). If this repeats, ' +
+      'the dashboard process may be stuck or stopped: ' + RESTART_HINT,
+    'timeout',
+  );
+}
+
+// signal: an AbortSignal of the caller (a page that was left or whose request was replaced); an aborted request
+// rejects with kind 'aborted' and has no other effect (in particular it never redirects to the sign-in page).
+async function request(method, path, body, { raw, contentType, signal } = {}) {
   const headers = {};
   if (method !== 'GET') {
     headers['X-CSRF-Token'] = csrf || '';
     headers['Content-Type'] = contentType || 'application/json';
   }
-  let response;
-  try {
-    response = await fetch('/api' + path, {
-      method,
-      headers,
-      credentials: 'same-origin',
-      body: raw !== undefined ? raw : body !== undefined ? JSON.stringify(body) : method === 'GET' ? undefined : '{}',
-    });
-  } catch {
-    // The browser's own "Failed to fetch": no HTTP answer at all (server stopped, port closed, network error).
-    throw unreachable(method);
+  const controller = new AbortController();
+  let expired = false;
+  const abort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', abort, { once: true });
   }
+  const timer = method === 'GET' ? setTimeout(() => { expired = true; controller.abort(); }, READ_TIMEOUT_MS) : null;
+  const stopped = () => (expired ? timedOut() : new ApiError(0, 'Request cancelled.', null, 'aborted'));
+  let response;
   let data = null;
   try {
-    data = await response.json();
-  } catch {
-    data = null;
+    try {
+      response = await fetch('/api' + path, {
+        method,
+        headers,
+        credentials: 'same-origin',
+        signal: controller.signal,
+        body: raw !== undefined ? raw : body !== undefined ? JSON.stringify(body) : method === 'GET' ? undefined : '{}',
+      });
+    } catch {
+      if (controller.signal.aborted) throw stopped();
+      // The browser's own "Failed to fetch": no HTTP answer at all (server stopped, port closed, network error).
+      throw unreachable(method);
+    }
+    try {
+      data = await response.json();
+    } catch {
+      if (controller.signal.aborted) throw stopped();
+      data = null;
+    }
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
   }
   if (!response.ok) {
     if (response.status === 401) {
-      if (path !== '/session' && window.location.pathname !== '/login') {
+      if (path !== '/session' && window.location.pathname !== '/login' && !redirecting) {
+        redirecting = true;
+        try {
+          sessionStorage.setItem(AFTER_LOGIN, window.location.pathname + window.location.search + window.location.hash);
+        } catch {
+          /* storage unavailable: sign-in returns to the overview */
+        }
         window.location.assign('/login');
       }
       throw new ApiError(
@@ -84,7 +128,7 @@ async function request(method, path, body, { raw, contentType } = {}) {
 }
 
 export const api = {
-  get: (path) => request('GET', path),
+  get: (path, options) => request('GET', path, undefined, options),
   post: (path, body) => request('POST', path, body),
   put: (path, body) => request('PUT', path, body),
   del: (path) => request('DELETE', path),

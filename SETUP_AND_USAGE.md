@@ -4,9 +4,15 @@ This guide takes you from a new Windows computer to your first email campaign, s
 step. You do not need to know how to program. Copy each command block into PowerShell
 exactly as shown.
 
-- **Part 1** is the first run, in order. Every step produces what the next one needs.
+- **Part 1** is the first run, in order: Steps 1–7 set up the computer, your business and
+  Gmail; then [your first email campaign in the dashboard](#your-first-email-campaign-in-the-dashboard)
+  (upload a CSV, write and preview the email, Start). Steps 8–15 are the optional manual
+  evidence-and-mockup workflow on the command line.
 - **Part 2** is reference material that Part 1 links to.
 - **Part 3** describes every command and helper script.
+
+**Quick path for plain email campaigns** (no Docker, no AI key): Steps 1–4, Step 6 (only
+`mail-init`), Step 7 (the Google Cloud part), then the dashboard section after Step 7.
 
 Commands were written for and syntax-checked with **PowerShell 7.6** on Windows 11.
 Windows PowerShell 5.1 and macOS have not been tested. The application runs on
@@ -19,25 +25,50 @@ Two kinds of boxes appear in this guide:
 
 ## What the outreach system does
 
-It helps a small business send individually written, evidence-based emails to people
-who have agreed to hear from it, one approved message at a time, from its own Gmail
-mailbox.
+It helps a small business send individual, personalized first emails from its own Gmail
+mailbox, paced and with every recipient protection applied, and it notices replies,
+opt-outs and bounces.
 
-```
-import contacts → save website evidence → write emails (optional mockups) → preview → approve → send → check replies
-```
+There are two ways to prepare the emails:
+
+- **Email-only campaigns (the normal way, in the dashboard).** You upload a contact CSV,
+  write one email with personal fields (for example the contact's first name, company and
+  city) and press **Start**. Each email is prepared from your text and the contact's own
+  CSV fields only, and sent as soon as it is ready and its paced slot comes. No AI service,
+  Docker, website capture or mockup is involved.
+
+  ```
+  CSV upload → campaign email (preview) → Start → paced sending → replies / opt-outs / bounces
+  ```
+
+- **Evidence and mockups (optional, advanced).** Website evidence captured in an isolated
+  browser (Docker), emails you write that quote it, optional proposal mockups, and an
+  optional AI-assisted mode with your own Gemini API key. This is Steps 8–15 and the
+  AI-assisted mode of Reference L:
+
+  ```
+  import contacts → save website evidence → write emails (optional mockups) → preview → approve → send → check replies
+  ```
+
+What applies to both:
 
 - **Import contacts** from a CSV file. A valid email address is enough; the campaign you
   authorize is the approval, and do-not-contact decisions, opt-outs and holds always apply.
-- **Save website evidence:** a locked-down browser saves text and screenshots from each
-  contact's public website, so every claim in your email can be checked.
-- **Write emails yourself**, citing that evidence. You can add a picture of a proposed
-  idea (a "mockup": a desktop and a mobile view, or one phone-width concept), or send
-  text only. The system does not research or write for you.
-- **Preview** shows every email exactly as it will be sent.
-- **Approve** records that you approved those exact emails. Any change needs approval again.
-- **Send** uses the Gmail API, slowly and within limits you set.
+- **Preview** shows emails exactly as they will be sent.
+- **Approval:** in an email-only campaign, saving the campaign's email is the campaign-level
+  approval (no per-email approval); in the manual workflow you approve the exact emails.
+  Any change needs approval again.
+- **Send** uses the Gmail API, slowly and within limits you set. One initial email per
+  contact; no follow-up sequences.
 - **Check replies:** a reply, opt-out or bounce stops further email to that contact.
+  Conversations are answered in Gmail itself.
+
+The optional evidence workflow adds: **Save website evidence** (a locked-down browser saves
+text and screenshots from each contact's public website, so every claim can be checked) and
+**Write emails yourself** citing that evidence, optionally with a picture of a proposed idea
+(a "mockup"). The optional mockup tools and the AI-assisted mode are designed for businesses
+that propose software or website work; the email-only mode makes no assumption about what you
+offer.
 
 "Accepted" means the Gmail API accepted a message, not that it reached an Inbox.
 
@@ -51,18 +82,23 @@ Install these with their official installers (or `winget`):
 
 | Software | Needed for |
 |---|---|
-| **PowerShell 7** | All commands in this guide |
+| **PowerShell 7** | The commands in this guide (the dashboard launcher itself uses the Windows PowerShell that comes with Windows) |
 | **Python 3.12 or newer** (tick "Add python.exe to PATH") | The application |
-| **Docker Desktop** with Linux containers | Saving website evidence (Step 9) |
 | A text editor (Notepad is fine) | Editing configuration files |
+| A **Gmail or Google Workspace mailbox** and access to **Google Cloud Console** | Sending through the Gmail API with your own OAuth client (Step 7) |
+| *Optional:* **Docker Desktop** with Linux containers | Only the evidence and mockup workflow: website capture (Step 9) and the AI-assisted mockup renderer. Email-only campaigns never use it. |
+| *Optional:* a **Gemini API key** | Only the AI-assisted mode ([Reference K](#k-ai-concepts-optional)). Email-only campaigns never use it. |
 
-Arial fonts, used for mockup pictures, are already part of Windows.
+Node.js is not needed: the dashboard's browser part is prebuilt. Arial fonts, used for mockup
+pictures, are already part of Windows.
 
 ## Step 2: Put the project in a permanent, short location
 
-Unzip or copy the project folder somewhere short, for example `C:\Outreach\outreach-system`.
-Spaces in the path are fine. Keep the full path short (under about 60 characters):
-Windows limits file paths to 260 characters and the project creates deep folders.
+Unzip the release ZIP (or copy the project folder) somewhere short, for example
+`C:\Outreach\outreach-system`. Any drive and Windows user name work, and spaces or accented
+letters in the path are fine. Keep the full path short (under about 60 characters): Windows
+limits file paths to 260 characters and the project creates deep folders. Avoid a folder that a
+cloud service synchronises while campaigns run: the databases are written continuously.
 
 You can move the folder later (see [Reference G](#g-backups-moving-and-updating)).
 
@@ -80,7 +116,8 @@ The second line must print `True`. Every later command runs from this folder.
 ## Step 3: Create the Python environments
 
 This creates `.venv` (the application) and `.venv-oauth` (used only to connect Gmail),
-then the private folders the project uses.
+then the private folders the project uses. It needs an internet connection once, to
+download the pinned Python packages.
 
 Run in PowerShell:
 
@@ -89,8 +126,6 @@ python -m venv .venv
 if ($LASTEXITCODE -ne 0) { throw 'Could not create the Python environment. Is Python installed and on PATH?' }
 & .\.venv\Scripts\python.exe -m pip install -r requirements.lock.txt
 if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed.' }
-& .\.venv\Scripts\python.exe -m pip install -r requirements-raster.lock.txt
-if ($LASTEXITCODE -ne 0) { throw 'Mockup renderer installation failed.' }
 python -m venv .venv-oauth
 if ($LASTEXITCODE -ne 0) { throw 'Could not create the OAuth environment.' }
 & .\.venv-oauth\Scripts\python.exe -m pip install -r requirements-oauth.lock.txt
@@ -101,8 +136,18 @@ New-Item -ItemType Directory -Force config\campaigns, input\drafts, data\email-s
 
 The last command lists all commands. If it does, installation worked.
 
-**Session variables.** Run this block at the start of **every** new PowerShell window.
-Replace the two `REPLACE-` values:
+*Optional, only for mockup pictures* (the evidence workflow and the AI-assisted mode):
+
+```powershell
+& .\.venv\Scripts\python.exe -m pip install -r requirements-raster.lock.txt
+if ($LASTEXITCODE -ne 0) { throw 'Mockup renderer installation failed.' }
+```
+
+The AI-assisted mode also needs `requirements-ai.lock.txt` ([Reference K](#k-ai-concepts-optional)).
+
+**Session variables** (command-line workflow only; the dashboard does not need them). Run
+this block at the start of **every** new PowerShell window in which you run the commands of
+Steps 8–15. Replace the two `REPLACE-` values:
 
 - `$campaign`: a short name for this group of emails, such as `spring-batch-1`. A
   campaign cannot be changed later; use a new name instead.
@@ -125,7 +170,9 @@ commands you run with `--execute`.
 ## Step 4: Describe your business
 
 Your business name, website, sender, phone and sign-off are used in every email,
-signature, review page and website capture. Nothing is built in.
+signature, review page and website capture. Nothing is built in: until you fill in this file,
+the application stops with a message naming the field, and a value still containing `REPLACE`
+(or an `example.com` address) is refused, so a placeholder can never be sent.
 
 Run in PowerShell:
 
@@ -134,7 +181,9 @@ Copy-Item -LiteralPath config\business.example.json -Destination config\business
 notepad config\business.json
 ```
 
-Replace every value, save, and close Notepad. What each field means:
+Replace every value, save, and close Notepad. Later you can change the name, business name,
+website, phone, phone visibility and closing on the dashboard's **Signature** page; the sending
+address is fixed once the mailer exists (Step 6). What each field means:
 
 | Field | Example | Meaning |
 |---|---|---|
@@ -144,25 +193,30 @@ Replace every value, save, and close Notepad. What each field means:
 | `sender_email` | `hello@northwind.example` | The Gmail or Google Workspace mailbox that sends |
 | `phone` | `+1 555 0100` or `""` | Optional; leave `""` to omit it |
 | `sign_off` | `Best regards,` | The line before your name |
-| `positioning` | `a joinery workshop that builds fitted furniture for hotels` | What your business does, as the AI concept generator tells the model: it completes the sentence "We are *business_name*, …" (one line, no final full stop, at most 200 characters). Used only by the optional AI briefs, designs and email drafts ([Reference K](#k-ai-concepts-optional)). |
-| `email_language` | `English` or `German` | The language the AI writes email drafts in (and the short labels of the quoted evidence). A language name in words. |
+| `subject_template` | `A quick question for {business_name}` | The subject a new campaign email starts with (you can change it per campaign) and the subject of generated concept previews. `{business_name}` here means the **contact's** company. Without this field the built-in default `Growth Opportunities for {business_name}` is used. |
+| `positioning` | `a joinery workshop that builds fitted furniture for hotels` | What your business does, as the AI concept generator tells the model: it completes the sentence "We are *business_name*, …" (one line, no final full stop, at most 200 characters). Used only by the optional AI-assisted mode ([Reference K](#k-ai-concepts-optional)). |
+| `email_language` | `English` or `German` | The language the AI writes email drafts in (and the short labels of the quoted evidence). A language name in words. Used only by the AI-assisted mode. |
 
-`positioning` and `email_language` are optional, but the example contains them so you decide
-consciously: write your own `positioning`, or delete that line. Without it the AI prompts
-describe you with the built-in sentence *"a software studio that designs and builds tailored
-software for small and medium businesses"*; without `email_language` AI emails are written in
-English with the fixed greeting "Hello *company* team,". With another language the greeting
-is one line in that language ending with a comma. Some automatic wording checks (closing
-phrases such as "Best regards", references to a website) only recognise English phrases;
-your own `sign_off` is refused in the body in any language. The built-in enquiry template
-(`concept-preview`) stays English.
+**Email-only campaigns do not use `positioning` or `email_language`.** If you do not plan to
+use the AI-assisted mode, delete the `positioning` line (its `REPLACE` text is otherwise
+refused). The AI-assisted mode proposes software or website concepts to prospects, so it needs
+to know what your business offers: on a new installation it stays off until `positioning` is set
+(here, or later on its page: **Settings → Advanced tools → Proposal mockups (AI) → Your business,
+as the AI describes it**). Nothing describes you with a built-in sentence. Only an installation that
+already generated AI concepts before this setting existed keeps the earlier built-in sentence word for
+word until it sets its own; the page says so. Without `email_language` AI emails are written in English with the
+fixed greeting "Hello *company* team,". With another language the greeting is one line in that
+language ending with a comma. Some automatic wording checks (closing phrases such as "Best
+regards", references to a website) only recognise English phrases; your own `sign_off` is
+refused in the body in any language. The built-in enquiry template (`concept-preview`) stays
+English. Languages are described in [Reference I](#i-limitations).
 
-You may also add three more optional fields. Leave them out to keep the defaults:
+You may also add these optional fields. Leave them out to keep the defaults:
 
 | Optional field | Example | Meaning |
 |---|---|---|
-| `subject_template` | `"An idea for {business_name}"` | Subject of generated concept previews (`concept-preview`, `report`). `{business_name}` is the contact's company. Default: `Growth Opportunities for {business_name}`. Drafts you write keep their own subject. |
 | `signature_text` | `"Northwind Studio banner"` | Alt text of your signature banner picture. Default: business name, website, email and phone. |
+| `show_phone` | `false` | Whether your phone number appears in the plain-text contacts and the signature alt text of new emails (default `true`). If your signature banner picture shows the number, use a banner without it as well (a new sender file). Messages already sent keep theirs; unsent approved messages must be prepared again. |
 | `brand` | `{"accent": "#1f3b57", "canvas": "#ffffff"}` | Colours of generated concept preview pictures: any of `text`, `accent`, `card`, `panel`, `canvas`, `muted`, each `#rrggbb`. Mockups you draw yourself use their own colours. |
 
 Check it:
@@ -170,7 +224,7 @@ Check it:
 Run in PowerShell:
 
 ```powershell
-& $py -m app config-show
+& .\.venv\Scripts\python.exe -m app config-show
 if ($LASTEXITCODE -ne 0) { throw 'config\business.json needs fixing; the message above names the field.' }
 ```
 
@@ -179,6 +233,11 @@ It prints your identity, the exact ending of every email (`derived.closing` foll
 names the field to fix.
 
 ## Step 5: Set up your sender details
+
+**Email-only campaigns in the dashboard: skip this step.** You enter the postal address,
+opt-out sentence, optional reply-to address and optional banner on the dashboard's
+**Signature** page instead ([D2](#d2-fill-in-your-signature)); it creates its own sender file.
+The block below is for the command-line workflow (Steps 8–15).
 
 Fill in the `REPLACE` values below (your postal address and your opt-out sentence) and
 run the block. It creates `config\sender.json`.
@@ -225,20 +284,26 @@ to fix. The postal address and opt-out sentence are printed below every email. D
 ## Step 6: Create the mailer and your campaign
 
 The mailer keeps its records (the "ledger") in `output\mailer\mail.db`. This creates it,
-empty and **paused**, with the sending limits in `config\mailer.json`. The defaults send
-at most 20 emails a day, two minutes apart. To change them, edit `config\mailer.json`
-**before** running the block; they cannot be changed later
-([Reference B](#b-configuration-files)).
+empty and **paused**, with the mailbox pacing in `config\mailer.json`. The defaults send
+at most 20 emails a day, two minutes apart. You can change the pacing later on the
+dashboard (**Settings → Sending → Change the pacing**) or with `mail-pacing`
+([Reference B](#b-configuration-files)). The mailer belongs to the `sender_email` of
+Step 4 from now on.
 
 Run in PowerShell:
 
 ```powershell
 if (-not (Test-Path -LiteralPath config\mailer.json)) { Copy-Item -LiteralPath config\mailer.example.json -Destination config\mailer.json }
-& $py -m app mail-init --config config\mailer.json
+& .\.venv\Scripts\python.exe -m app mail-init --config config\mailer.json
 if ($LASTEXITCODE -ne 0) { throw 'Mailer setup failed; see the message above.' }
 ```
 
-Now register the campaign. `target_countries` are two-letter country codes for the
+**Email-only campaigns in the dashboard: stop here.** The dashboard creates and registers a
+campaign for each CSV you upload. The countries it accepts are those in `ACTIVE_COUNTRIES`
+(default `US`; to target other countries copy `.env.example` to `.env` and set, for example,
+`ACTIVE_COUNTRIES=US,CA,GB`, then restart the dashboard).
+
+For the command-line workflow, now register the campaign. `target_countries` are two-letter country codes for the
 contacts you will email. `evidence` records your own decision about whom this campaign
 targets; it is not permission to email anyone. Replace the `REPLACE` text first.
 
@@ -283,11 +348,15 @@ Copy-Item -LiteralPath $downloaded -Destination config\google-oauth-client.json 
 
 Already keep the client file (or an OAuth environment) elsewhere on this computer? Use it in
 place instead of copying it: set `OUTREACH_OAUTH_CLIENT` to the client file's absolute path
-before running the helper, or, in the dashboard, open **Setup → Gmail connection → Use an
-existing OAuth client file or sign-in environment** and enter both paths once. The files are
-checked and read where they are; nothing is copied or shown.
+before running the helper, or, in the dashboard, open **Settings → Advanced tools → Full setup
+check → Use an existing OAuth client file or sign-in environment** and enter both paths once.
+The files are checked and read where they are; nothing is copied or shown.
 
-**Each time you need a token** (tokens last about one hour):
+**For dashboard campaigns** you connect Gmail later in the dashboard (**Settings → Gmail
+connection → Connect Gmail**, see [D3](#d3-settings-your-name-gmail-and-pacing)); that grants
+lasting access, so you do not need the hourly token below.
+
+**For the command-line workflow, each time you need a token** (tokens last about one hour):
 
 Run in PowerShell:
 
@@ -307,6 +376,192 @@ Your browser opens Google's sign-in and consent page:
 A new file `output\credentials\mailer-<UTC time>.json` is saved. The helper prints its
 name and expiry time, never the token itself. It does not call Gmail. More:
 [Reference F](#f-gmail-authorization-and-tokens).
+
+## Your first email campaign in the dashboard
+
+This is the normal, email-only way to run a campaign. It needs Steps 1–4, `mail-init` from
+Step 6 and the Google Cloud client of Step 7; no Docker, AI key, website capture or mockup.
+Every check described in this guide still applies to every email.
+
+### D1. Start the dashboard
+
+Double-click `scripts\outreach-control.cmd` in the project folder. A small window opens with
+**Start**, **Stop**, **Open dashboard** and a status line. Press **Start**, then **Open
+dashboard**: your browser opens the dashboard on this computer (`127.0.0.1`), already signed in.
+Closing the small window leaves the dashboard running; **Stop** ends it gracefully. The
+launcher finds the project from its own location, so it works from Explorer, a shortcut or any
+folder, also when the path contains spaces. It starts the dashboard with sending unlocked, but
+the mailer stays **paused** until you start a campaign, and starting the dashboard never resumes
+anything by itself.
+
+Without the launcher (for example to watch its output), run in PowerShell from the project folder:
+
+```powershell
+& .\.venv\Scripts\python.exe -B -m app dashboard --enable-sending --open
+```
+
+The dashboard has three sections, **CSV uploads**, **Campaigns** and **Signature**, plus a
+small **Settings** control. A fresh installation shows *No campaigns yet*.
+
+### D2. Fill in your signature
+
+Open **Signature**. It shows how every email ends: your closing words, your name, the contact
+lines (business name, optional phone, sending address and website), an optional banner picture
+and the footer that every email must carry. Fill in:
+
+- **Postal address** and **Opt-out sentence** (both required in every email);
+- optionally a **Reply-to address**;
+- optionally a **Banner image (PNG**, at most 1.5 MB, about 480 pixels wide) and its
+  description; with **No banner (contact lines as text)** the email shows the contact lines
+  as text only;
+- **Show the phone number in emails** on or off (the phone itself comes from Step 4 and
+  can be edited here).
+
+The live preview shows the HTML and plain-text endings. **Save signature** checks everything
+and creates a new sender file; existing files are never edited, and emails already sent keep
+the signature they were sent with. Change the signature only while campaigns are paused:
+prepared but unsent emails of every campaign are then prepared again with the new signature.
+
+### D3. Settings: your name, Gmail and pacing
+
+Open **Settings** (the small control at the bottom of the menu):
+
+1. **Your name** is recorded with campaign actions (create, start, pause, email changes,
+   deletion). The dashboard asks for it once.
+2. **Gmail connection → Connect Gmail.** Your browser opens Google's consent page: choose the
+   sending account of Step 4 and allow reading and sending, within five minutes. Google then
+   grants lasting access; the refresh credential is kept in Windows Credential Manager (never
+   in a file or the project folder) and renewed automatically. The row then says the
+   connection is persistent. While the Google Cloud app is in *Testing*, Google ends this access
+   after 7 days and the row asks you to **Reconnect Gmail** ([Reference L](#l-automatic-campaigns)).
+3. **Sending → Change the pacing** sets the mailbox pacing shared by all campaigns (see
+   [D6](#d6-start-pause-resume-and-what-pacing-to-expect)).
+
+Everything else on this page (**Advanced tools**) is optional and not needed for email campaigns.
+
+### D4. Upload a CSV
+
+Open **CSV uploads** and choose (or drop) a CSV file saved as UTF-8 from Excel or Google
+Sheets. Each row needs a business name and an email address. Used when present: contact name,
+industry, city, state, country, website and an `opening_line` (one sentence you wrote for that
+contact). The columns are recognized by name; only when the business-name or email column is
+not recognized does the page ask which column holds them. `examples\email-contacts.example.csv`
+shows the columns with four fictional rows. Its reserved `example.*` addresses are always
+stopped, so you can upload it to see the preview, but it never produces an email.
+
+The preview shows the first rows and counts: contacts to email, contacts already in your records
+(their details are updated from this file), repeated addresses (used once), unusable rows with
+the reason, and contacts that earlier records stop (emailed before in any campaign, opted out,
+suppressed, replied or bounced, marked do not contact, outside your countries, example
+addresses). Name the campaign, choose the email text to start from (a new one, or a copy of an
+earlier campaign's email) and press **Create campaign**. The campaign contains **exactly the rows
+of that file**, never other stored contacts; a double click creates one campaign only.
+
+### D5. Write and preview the email
+
+Open the new campaign (**Campaigns** → its name). A new campaign starts with a neutral
+example text whose middle paragraph begins with `REPLACE`: write your own offer there. The
+example cannot be saved until you do, and neither can a price, an attachment claim or your
+closing words in the body. Your closing, signature, postal address and opt-out line are added
+automatically.
+
+- **Subject** and **Email text** use the personal fields `{{company}}`, `{{first_name}}`,
+  `{{industry}}`, `{{location}}`, `{{opening_line}}`, `{{business_name}}` and `{{sender_name}}`.
+- **Optional phrases:** `[[ in {{location}}]]` is left out when a contact has no location;
+  `[[Hi {{first_name}},||Hello {{company}} team,]]` uses the first alternative whose fields all
+  have values. A field used outside `[[ … ]]` (other than the company and your own names) is
+  required, and the campaign names every contact that lacks it.
+- **Add a version for an industry**: industry words (for example `roofing, plumbing`) and
+  their own subject and/or text; the first version whose word appears in a contact's industry
+  is used.
+- **Preview with this campaign's contacts** shows the exact text several of your contacts
+  would receive, which fields were used, and every contact the text cannot prepare. Nothing is
+  saved or sent by a preview.
+- **Save email** stores a new numbered version and puts it in use for this campaign. That is
+  your campaign-level approval; no email needs a separate approval.
+
+`examples\email-template.example.json` is the same kind of text as a file, for the
+command-line `automation-template --save`. The full rules are in
+[Reference L](#l-automatic-campaigns).
+
+### D6. Start, pause, resume, and what pacing to expect
+
+Press **Start** (the first time **Resume sending and start**, because a new mailer is paused).
+Emails are prepared one by one in the background, and each is sent as soon as it is ready and
+its paced slot comes; the campaign never waits for the whole list. **Pause** stops new steps at
+once and stops a waiting send at its pacing wait, never in the middle of a submission;
+**Resume** continues. The campaign page shows counts (contacts, preparing, ready, sent,
+skipped), the next send time or what it is waiting for, recent sends, skipped contacts with the
+reason, and every recipient with the outcome. Progress survives a restart of the dashboard or
+the computer, and nothing is sent twice: a send whose outcome is uncertain is checked against
+Gmail's Sent folder before anything else is sent, never retried blindly.
+
+How fast emails go is the **strictest** of these limits:
+
+| Limit | Where it is set | Default |
+|---|---|---|
+| Seconds between this campaign's sends | The campaign page, **Sending pace** card, while the campaign is paused (10 s or more). A new campaign starts at 60 s, or with the value of your most recent email campaign; saved campaigns keep theirs | 60 s |
+| This campaign's sends per 24 hours | `automation-mode CAMPAIGN --mode template_email --daily-sends N --operator NAME --execute` while paused (`0` = no campaign daily cap) | 20 |
+| Mailbox pacing: emails per pacing window, window length, emails per 24 hours (`0` = no local daily cap), mailbox reading freshness | **Settings → Sending → Change the pacing** (or `mail-pacing`); shared by every campaign | 1 per 120 s, 20 per 24 hours |
+| Gmail's own sending limits for your account | Google; the application cannot raise them | Depends on your account |
+
+The first three are **local application caps**: you choose them, and `0` daily values remove
+only the local count cap, never the pacing, Gmail's limits or any recipient protection. Gmail's
+limits are **provider limits**: when Gmail refuses a submission for rate or account reasons the
+mailer pauses itself until you resume it, and after a temporary Gmail error it waits as long as
+Gmail's Retry-After asks (otherwise 60 s, doubling, at most an hour). So a steady gap that
+matches your settings is **expected pacing**; a longer gap with a *waiting* reason (a Gmail
+backoff, a reconnect request, a paused mailer) is a **provider or connection delay**, shown on
+the campaign page and in **Settings → Recent problems**. The mailbox is read for replies before
+sends while the pacing wait runs, so reading does not add to the interval. The **Sending pace** card
+shows the spacing you will actually get: when the mailbox pacing is slower than the campaign's own
+interval (for example 1 per 120 s against 60 s), it says that the mailbox pacing decides.
+
+**When the Gmail check fails.** A started campaign first reads the mailbox (replies, opt-outs,
+bounces), and every send needs a recent read. If Gmail is temporarily unavailable (no connection,
+HTTP 429 or 5xx), the campaign shows *Waiting for Gmail* with the next try; retries follow the
+bounded backoff (60 s, doubling, at most an hour, or Gmail's Retry-After), emails are still prepared
+meanwhile, and after five failures in a row the campaign also shows *Needs attention* while retrying.
+If the problem is one no retry can fix (the Gmail account that is signed in is not your sending
+address, Gmail rejected the sign-in with HTTP 401, a request was refused), the campaign shows
+**Needs attention** with what to correct, and nothing is read or sent for it until you correct it and
+press **Check Gmail again** (or Pause, then Resume). Progress is kept: sent emails stay sent, nothing
+is sent twice, and no contact loses an attempt.
+
+Keep the computer on, awake and online while a campaign runs; nothing runs in the cloud.
+
+### D7. Delete a campaign, and what stays
+
+**Campaigns → ⋯ → Delete campaign…** (or **Delete campaign…** on its page). The confirmation
+lists what is removed and what stays. The campaign is paused first; an email being sent
+finishes first, and while a send of the campaign has an uncertain outcome, deletion waits
+(**Check uncertain sends** reads Gmail's Sent folder, it never resends).
+
+- **Removed:** the campaign with its email versions, settings and history; prepared emails
+  that were never sent; contact records nothing else needs; the uploaded CSV; and the packages
+  of the unsent emails.
+- **Kept:** every email already sent with its delivery record (emails cannot be unsent);
+  opt-outs, suppressions, reply and bounce holds and do-not-contact decisions; contact records
+  that another campaign or a stop record still needs; a log entry with counts only. The
+  campaign name stays reserved.
+
+Because the delivery records and stops are kept, **uploading the same list again never
+silently emails those people again**: the preview counts them under *stopped (emailed before,
+opted out …)* and the new campaign skips them. Other campaigns and shared files are not
+touched. An interrupted deletion resumes automatically.
+
+Answer replies in Gmail itself. There are no follow-up sequences, meeting scheduling or
+automatic replies. For the remaining optional workflows, read on; for daily use, see
+[Daily usage](#daily-usage).
+
+---
+
+**The manual evidence-and-mockup workflow (optional, Steps 8–15).** The rest of Part 1
+describes the command-line path: capture each contact's website, write emails that quote it,
+optionally add mockups, approve the exact messages and send them in batches. It needs the
+session variables of Step 3, `config\sender.json` (Step 5), a registered campaign (Step 6),
+an hourly token (Step 7) and, for website capture, Docker Desktop. Skip it if you only send
+email-only campaigns.
 
 ## Step 8: Import your contacts
 
@@ -586,6 +841,16 @@ If anything looks wrong, see [Reference H](#h-troubleshooting).
 
 ## Daily usage
 
+**Email-only campaigns (dashboard).** Nothing is required while a campaign runs: keep the
+computer on and online, and open the launcher (`scripts\outreach-control.cmd` → **Open
+dashboard**) to check progress. Act only when a page asks (for example *Reconnect Gmail* in
+Settings). For a new list: **CSV uploads** → **Create campaign** → write and preview the email
+→ **Save email** → **Start**. Answer replies in Gmail; replies, opt-outs and bounces stop
+further email to that contact automatically. Optional: `scripts\outreach-control.cmd -Action
+EnableAutostart` starts the dashboard at every Windows sign-in.
+
+**Command-line evidence workflow (Steps 8–15):**
+
 1. Open PowerShell 7 in the project folder and run the session variables (Step 3).
 2. `mail-status`: check for pauses, holds and unresolved attempts.
 3. New contacts: `mail-import` (Step 8), capture evidence (Step 9), write and import drafts (Step 10).
@@ -598,10 +863,9 @@ If anything looks wrong, see [Reference H](#h-troubleshooting).
 `scripts\mailer-prepare.ps1` can run import, campaign check, preview and dry run in one
 command once you have package IDs (Part 3).
 
-Optional: `python -m app dashboard` runs this whole workflow in your browser on this
-computer, from importing contacts and capturing websites to composing, previewing,
-approving, sending and reviewing replies, without typing commands (Part 3, section 6a).
-Sending from it stays locked unless you start it with `--enable-sending`.
+The dashboard's **Settings → Advanced tools** pages (website evidence, concepts and
+mockups, manual emails, manual sending, outbox) run the same evidence workflow in the
+browser (Part 3, section 6a).
 
 ---
 
@@ -616,6 +880,9 @@ Sending from it stays locked unless you start it with `--enable-sending`.
 | `config\mailer.json` | Sending limits | You (Step 6) | No |
 | `config\campaigns\*.json` | Campaign registrations | You (Step 6) | No |
 | `config\google-oauth-client.json` | Google OAuth desktop client | You (Step 7) | No |
+| `output\dashboard\` | Dashboard settings, uploaded CSV files, job logs | The dashboard | No |
+| `output\mailer-inputs\` | Sender files (signature and footer) made on the Signature page | The dashboard | No |
+| `output\automation\` | Campaigns: email versions, settings versions, progress | The dashboard | No |
 | `config\*.example.json` | Placeholder templates | The project | Yes |
 | `input\` | Contact CSVs and drafts | You | No |
 | `data\email-signature\` | Signature banner PNG (optional) | You | No |
@@ -645,7 +912,9 @@ No Python file needs editing. Mockup pictures you draw are your own SVG files
 **`config\business.json`** (Step 4). All fields in the Step 4 table are required; `phone`
 may be `""`. `positioning`, `email_language`, `subject_template`, `signature_text` and
 `brand` are optional (an existing file without the two newer fields keeps working unchanged;
-see Step 4 for their defaults). The Settings page of the dashboard edits all of them. The
+see Step 4 for their defaults). The dashboard's Signature page edits the name, business
+name, website, phone, phone visibility, closing and banner description, and keeps every other
+field of the file as it is. The
 sender address must be a plain address you can sign in to with Gmail. Values containing
 `REPLACE` or `example.com` are refused as unfilled placeholders. To use another file, set
 the environment variable `OUTREACH_BUSINESS_CONFIG` to its path.
@@ -671,11 +940,13 @@ allowed, but drafts already imported keep their old ending, so import them again
 If you replace the banner PNG, update its `sha256` and import your drafts again. A draft
 must use the same choice as `config\sender.json`: the same `signature`, or none.
 
-**`config\mailer.json`** (Step 6). Set once, before `mail-init`:
+**`config\mailer.json`** (Step 6). The initial mailbox pacing for `mail-init`; change it
+later with **Settings → Sending → Change the pacing** or `mail-pacing` (recorded with your
+name and reason):
 
 | Setting | Meaning | Allowed | Default |
 |---|---|---|---|
-| `daily_limit` | Emails in any rolling 24 hours | 1–500 | 20 |
+| `daily_limit` | Emails in any rolling 24 hours (`0` = no local daily cap; Gmail's limits still apply) | 0–500 | 20 |
 | `window_limit` | Emails within one window | 1–50 | 1 |
 | `window_seconds` | Window length; sends are spaced `window_seconds / window_limit` apart | 60–86400 | 120 |
 | `poll_max_age_seconds` | Maximum age of the last mailbox check before sending | 30–300 | 120 |
@@ -725,8 +996,7 @@ Rules:
   against the captured website evidence (in manual mode and in automatic campaigns, without any extra approval). The
   primary package focuses the proposal, secondary packages are mentioned only when relevant, and desktop and mobile
   show the same concept as an original design for that business. When they are blank, the product is chosen from the
-  evidence and the campaign instructions as before. A changed recommendation is recorded with its import (shown on the
-  Contacts page and in automatic campaigns) without a new contact version or a permission reset; a blank cell keeps the
+  evidence and the campaign instructions as before. A changed recommendation is recorded with its import without a new contact version or a permission reset; a blank cell keeps the
   earlier value. Each generated revision records the recommendation it used.
 
 Complete synthetic example (`examples\contacts.example.csv`; example domains are refused
@@ -739,6 +1009,7 @@ company,contact_name,email,website,country,timezone,industry,source_url,notes,ph
 Example Supply Co (SYNTHETIC EXAMPLE),Alex Example,office@supply.example.com,https://supply.example.com,US,America/Chicago,Wholesale,https://supply.example.com/contact,Synthetic example row - replace with your own contacts,+1 555 0100,Commerce + CRM | Growth web + SEO,storefront_and_crm
 Example Repair Works (SYNTHETIC EXAMPLE),,service@repair.example.net,https://repair.example.net,CA,America/Toronto,Repair services,,Synthetic example row,,,
 ```
+**Optional personalization columns for template emails** (Reference L): `city`, `state` (a US state name or its two-letter code) and `opening_line` (one sentence of 10-300 characters, written by you for that contact, ending with `.`, `!` or `?`, without links or email addresses). They are versioned with each import like the recommendation columns, a blank cell keeps the earlier value, and they never change the contact's version.
 
 **Import behavior.** Invalid rows are listed as `errors` with row numbers and the command
 exits with code 1; valid rows are still imported. Contacts are matched by email address,
@@ -1050,16 +1321,32 @@ prevents a possible duplicate email.
 - **Gmail only.** Sending uses the Gmail API from one Gmail or Google Workspace mailbox.
   The From header shows the address; your name appears in the sign-off.
 - **One sender per installation.** The ledger belongs to the sender it was created with.
-- **Research and writing are yours.** Website evidence is captured automatically, but the
-  email text is yours. The optional AI concepts page ([Reference K](#k-ai-concepts-optional))
-  generates design briefs, mockups and an email draft you edit; it never approves or sends anything.
+- **Research and writing are yours.** Email-only campaigns personalize your text with the
+  contact's own CSV fields only; nothing is researched or invented for a contact. In the
+  evidence workflow, website evidence is captured automatically, but the email text is yours.
+  The optional AI concepts page ([Reference K](#k-ai-concepts-optional)) generates design
+  briefs, mockups and an email draft you edit; it never approves or sends anything.
+- **Languages.** The dashboard, the messages and this guide are in English, and English is
+  the tested default. You can write a campaign email in another language, but the automatic
+  wording checks recognise English phrases (closing phrases, references to attachments or
+  phone calls, the lower-case paragraph check), the `{{first_name}}` and `{{industry}}`
+  rules were designed for English, and `{{location}}` understands US state names and codes
+  only. `email_language` changes only AI-written drafts. No translation is provided, and
+  non-English emails have not been validated.
+- **What the optional tools assume.** The legacy concept packages (`concept-preview`, the
+  `suggested_packages` CSV column) and the AI-assisted mockups propose software or website
+  work. Email-only campaigns make no such assumption.
+- **One initial email per contact.** No follow-up sequences, meeting scheduling or automatic
+  replies; conversations happen in Gmail.
 - **Website capture** needs Docker Desktop, handles 1–3 businesses per run and refuses
   reserved, example and private addresses. Some sites block automated visits; blocked
   pages are reported, not hidden.
-- **Tokens last about an hour** and are renewed by running the helper again.
+- **Tokens last about an hour** for the command-line workflow and are renewed by running the
+  helper again; the dashboard's persistent Gmail connection renews itself (Windows Credential
+  Manager; other platforms are not supported for it).
 - **Which workflows send real email.** Only two, and both use SQLite files under `output\`:
-  - the **campaign mailer** (`mail-*` commands, ledger `output\mailer\mail.db`), the normal
-    path in Part 1, which sends with `mail-send --execute`;
+  - the **campaign mailer** (ledger `output\mailer\mail.db`): dashboard campaigns, and the
+    `mail-*` commands of Steps 8–15, which send with `mail-send --execute`;
   - the **one-contact pilot** (`pilot-*`, specialist), at most one email per pilot.
 
   Everything else never sends. The working-database commands (`init-db`, `import-csv`,
@@ -1156,8 +1443,11 @@ it, and nothing is substituted with a template.
 Copy-Item config\ai.example.json config\ai.json
 ```
 
-1. Check `positioning` and `email_language` in `config\business.json` (Step 4): they tell the
-   model who you are and which language your email drafts use. Then check `config\ai.json`.
+1. Describe your business: **Your business, as the AI describes it** at the top of the Proposal mockups (AI)
+   page (or `positioning` and `email_language` in `config\business.json`, Step 4). They tell the model who you are
+   and which language your email drafts use; a new installation cannot generate until the description is set. This
+   mode proposes **software or website concepts** (desktop and mobile mockups); it is meant for businesses that offer
+   that kind of work, not for every industry. Then check `config\ai.json`.
    The example is the **free-tier** setup: `"tier": "free"`,
    `text_model` `gemini-3.5-flash-lite` (the model whose Google pricing lists free-tier input and
    output; it writes the brief, the layouts, refinements, the visual review and the email),
@@ -1351,15 +1641,96 @@ advanced setups, older installations and offline testing.
 
 ## L. Automatic campaigns
 
-The dashboard page **Automatic campaigns** runs the whole chain for a list of contacts without a person approving
-each brief, mockup, email or batch: website evidence → brief → HTML mockups → automatic selection → email text →
-email package → package pictures → review batch → authorization → paced sending → mailbox reading for replies,
-opt-outs and bounces. Manual mode (the Proposal mockups and Emails pages) stays available and unchanged.
+Every campaign in the dashboard's **Campaigns** section is an automatic campaign: it runs the whole chain for the
+contacts of one CSV upload without a person approving each email or batch. The everyday walk-through is
+[Your first email campaign in the dashboard](#your-first-email-campaign-in-the-dashboard); this section is the
+reference. Manual mode (the Proposal mockups and Emails pages under Settings → Advanced tools) stays available and
+unchanged.
 
-**The authorization is the campaign policy.** You write it once on the page: the campaign, the sender, the picture
-font, what to propose (the brief writes each business's own product from its website evidence), the contacts, the
-limits, your name and an authorization statement, confirmed by typing the campaign name. Each change saves a new
-version; earlier versions are kept with their SHA-256. Every automated decision is recorded through the existing
+**Preparation mode.** Each automatic campaign uses one of two modes, chosen in its policy and shown on its page
+(*Advanced settings*). A campaign created from a CSV upload starts in template email-only mode:
+
+- **Template email only**: every email is prepared from the campaign's activated template and the contact's stored
+  record. No AI model, API key, AI budget, provider cooldown, website capture, mockup renderer (Docker), brief,
+  mockup or picture is used, so none of those can block it. Steps: checks → template email → email package →
+  message → authorization → paced sending → mailbox reading.
+- **AI-assisted email and mockups** (optional; *Advanced settings → Switch to AI-assisted mode* while the campaign is
+  paused, after setting up [Reference K](#k-ai-concepts-optional) and Docker): website evidence → brief → HTML
+  mockups → automatic selection → email text → email package → package pictures → review batch → authorization →
+  paced sending → mailbox reading. Policies saved before modes existed use this mode.
+
+Both modes use the same package, final review, authorization, mailer, suppression, reply/opt-out/bounce handling and
+records; there is no second mailer.
+
+**Template email only, step by step.**
+
+1. *Campaigns → (campaign) → Email* (a new campaign is created from a CSV upload, see "Local dashboard"). Paste
+   or write the **subject** and **body**, optionally add **industry variants** (keywords, for example
+   `plumbing, hvac`, matched as whole words of the contact's industry; the first matching variant replaces the
+   subject and/or body). The closing, signature, postal address and opt-out line are added automatically and must not
+   be in the template. *Preview with real contacts* shows the exact plain text several real contacts would receive,
+   which contact fields were used and where they came from, and every contact the text cannot prepare. Nothing is
+   saved or sent by a preview. *Save as new version* stores an immutable, numbered version.
+2. **Variables** (only these; values are inserted once, as plain text, so a value can never add a variable, markup or
+   a header line):
+
+   | Variable | Source |
+   |---|---|
+   | `{{company}}` | The contact's company, without a trailing legal form such as `Inc.`, `LLC` or `Ltd.` |
+   | `{{first_name}}` | First word of the contact name when it reads as a personal name (not an initial, title or role such as *Office* or *Sales*) |
+   | `{{industry}}` | The contact's industry as a lower-case phrase; empty when it holds a comma or more than five words |
+   | `{{location}}` | *City, State* from the optional CSV columns `city`/`state`; otherwise the US state on a structured `State: <name>` line of the imported notes |
+   | `{{opening_line}}` | The optional CSV column `opening_line`: one sentence a person wrote for this contact |
+   | `{{business_name}}`, `{{sender_name}}` | Your identity (`config\business.json`) |
+
+   Research notes are never pasted into an email. **Optional phrases:** `[[ in {{location}}]]` is left out when the
+   contact has no location; `[[Hi {{first_name}},||Hello {{company}} team,]]` uses the first alternative whose
+   variables all have values. A variable outside `[[ ... ]]` (other than company and your own names) is required:
+   activation names every contact that lacks it.
+3. **Checks before saving and activating:** unknown variables, unbalanced or nested `[[ ]]`, HTML tags, bold markers,
+   prices or rates, a claim that something is attached or shown below, the sign-off inside the body and a multi-line
+   subject are refused with the reason; a request for a phone call and more than one link are warnings. Sample
+   renders with every optional field present and with all of them missing must read cleanly.
+4. **Activate** the version (**Save email** on the campaign page saves and activates in one step; *Advanced settings →
+   Use this version* activates an earlier one; or `automation-mode`). Activation saves a new
+   policy version: that is the campaign-level approval, recorded under the policy's name; no email needs a separate
+   approval. It is refused, with the contacts and fields named, when the template cannot prepare an unfinished contact.
+   Activating a later version prepares every unsent message of an earlier version again: its send authorization is
+   revoked and the message is replaced in its slot (history kept), so an outdated text is never sent.
+5. A template problem (for example a changed or invalid stored template) makes the campaign **wait** with the reason;
+   no contact is skipped or loses an attempt. A contact that later lacks a required value is skipped as *needs
+   template data* (recoverable with `automation-requeue` after you fix the template or the CSV), without an attempt.
+   Reserved example/test addresses (`example.com`, `.test`, `.invalid` ...) are stopped at the first check.
+
+**Switching an existing campaign to template email only.** Pause it, save and activate a template version, then
+convert the contacts that were prepared in the AI-assisted mode:
+
+```powershell
+.\.venv\Scripts\python.exe -m app automation-template CAMPAIGN --save template.json --operator "Your Name"
+.\.venv\Scripts\python.exe -m app automation-mode CAMPAIGN --mode template_email --template-version 1 --operator "Your Name"
+.\.venv\Scripts\python.exe -m app automation-mode CAMPAIGN --mode template_email --template-version 1 --operator "Your Name" --execute
+.\.venv\Scripts\python.exe -m app automation-convert CAMPAIGN --operator "Your Name"
+.\.venv\Scripts\python.exe -m app automation-convert CAMPAIGN --operator "Your Name" --execute
+```
+
+`automation-template CAMPAIGN --preview [--version N | --save FILE]` shows previews for real contacts.
+`automation-mode` without `--execute` only checks; with `--sender FILE` it can also switch to another sender file and
+with `--daily-sends N` change the campaign's daily cap (`0` = none) and with `--send-interval SECONDS` the seconds
+between its sends (at least 10). `automation-convert` without `--execute` is a
+preview. It converts contacts waiting at a step of the other mode and contacts skipped or failed **only** because of
+a step the new mode does not have (website evidence, briefs, mockups, the renderer, AI configuration, limits or
+availability). It never changes sent, uncertain, replied, opted-out or suppressed contacts, contacts with a send
+attempt in any campaign, or contacts that fail a current check (listed with the reason). With `--execute` it backs up
+the automation database and the mailer ledger, revokes the send authorization of any unsent message of a converted
+contact, and restarts those contacts at the first check; earlier briefs, designs and messages stay on disk as
+history. The campaign stays paused; a job queued before the conversion does nothing when it runs. The dashboard's
+*Advanced settings → Preview conversion to this mode* on the campaign page does the same.
+
+**The authorization is the campaign policy.** Creating a campaign from an upload and saving its email writes it for
+you: the campaign, the sender file of the Signature page, exactly the uploaded contacts, the limits, your name, the
+activated template version and the statement *I authorize sending this campaign's email to the N contact(s) uploaded
+from FILE, within the campaign limits. Every send check still applies.* (An AI-assisted policy also names what to
+propose and the picture font.) Each change saves a new version; earlier versions are kept with their SHA-256. Every automated decision is recorded through the existing
 records under the policy's name, for example *Automatic campaign policy spring-dk v1*: the mockup selection (with its
 visual notes acknowledged by the policy), the package review, the final message review, the Gmail authorization and
 the mailer approval. Nothing is recorded as a person's review; the policy record names who enabled it.
@@ -1369,13 +1740,18 @@ a valid email address and no do-not-contact decision (no separate assessment per
 authorization to run the campaign, not the recipients' consent), suppressions, reply/opt-out/bounce holds,
 duplicate contact (a contact already contacted in another campaign is skipped; one initial message per contact and
 campaign, no follow-ups), campaign targeting, the mailer's daily and window limits, the policy's own daily limit and
-pacing, a fresh mailbox view before sending, and no new send while any attempt is unresolved. Cosmetic visual notes
+pacing (a daily limit of `0` means no additional local daily count cap; pacing and Gmail's own limits still apply), a fresh mailbox view before sending, and no new send while any attempt is unresolved. Cosmetic visual notes
 never block; technical check problems do.
 
 **Limits** (per policy): design runs per contact (each run is a design plus at most one automatic correction; a
-second run asks for the listed technical problems to be fixed), brief/email runs per contact, sends per 24 hours,
-seconds between sends, seconds between mailbox reads, how many days an automatic authorization stays usable, how
-long replies are still read after the last send, and how many contacts are prepared at once (1-3, default 2).
+second run asks for the listed technical problems to be fixed), brief/email runs per contact, sends per 24 hours
+(default 20; `0` = no campaign daily cap), seconds between sends (60 for a new email campaign; the built-in policy
+default for other policies is 600), seconds between mailbox reads, how many days an automatic authorization stays
+usable, how long replies are still read after the last send, and how many contacts are prepared at once (1-3, default
+2). A new campaign copies the limits of your most recent email campaign; saved campaigns keep theirs. The campaign
+page's **Sending pace** card changes the seconds between sends while the campaign is paused (a new settings version,
+nothing else changes), and `automation-mode CAMPAIGN --mode template_email --daily-sends N --send-interval SECONDS
+--operator NAME --execute` changes the two sending limits from the command line (without `--execute` it only checks).
 The AI request cap and the daily AI limits of `config/ai.json` also apply: when one is reached the campaign shows
 *Waiting* and tries again an hour later without using up a contact's attempts. A temporary AI provider problem (HTTP
 503 *high demand*, unreachable, a timeout or a rate limit) is never a contact's attempt either: the Readiness row
@@ -1392,12 +1768,17 @@ preparation:
   campaign may go that long after its previous submission. If a message becomes ready later than that, it goes at
   once; no extra interval is added. A refused or failed request does not restart the clock.
 - **Seconds between mailbox reads** (mailbox polling, 10 s or more) controls how often replies, opt-outs and bounces
-  are checked. One read serves every running campaign on the same mailbox. A send also reads the mailbox first when
-  the last read is older than the mailbox's *read fresh for* value.
+  are checked. One read serves every running campaign on the same mailbox. Every send needs a read no older than
+  the mailbox's *read fresh for* value: when a send slot is at most 15 s away and the last read would be too old by
+  then, the scheduler reads the mailbox while the pacing wait runs, so the read is not added to the interval (with
+  one send per 60 s, messages go 60 s apart). A send reads first itself only when that read did not happen, for
+  example right after a Gmail backoff.
+- A ready message that the mailer holds (a mailbox event to review, a suppression) is never sent; its contact shows
+  the mailer's own reason, and no Gmail read or send is made while only held messages are left.
 
 Other limits always apply on top: the campaign's **sends per 24 hours**; the **mailbox pacing** shared by all
 campaigns (sends per pacing window, window length, sends per 24 hours, read freshness), shown and changed under
-*Automatic campaigns → Readiness → Mailbox pacing → Change* (or `mail-pacing`); Gmail's own limits; a **Gmail
+*Settings → Sending → Change the pacing* (or `mail-pacing`); Gmail's own limits; a **Gmail
 backoff** after a temporary error (it waits as long as Gmail's Retry-After asks, otherwise 60 s, doubling, at most an
 hour); and authorization expiry. Gmail refusing a submission for rate or authorization reasons pauses the mailer
 until you resume it. Changing the mailbox pacing is recorded with your name and reason; messages approved under the
@@ -1427,7 +1808,7 @@ decision, an invalid address, suppressed or already contacted), *failed* (a loca
 (a reply, opt-out or bounce arrived before sending) and *send outcome uncertain*. After sending, *replied* and *opted
 out* are shown per contact; an opt-out becomes a permanent suppression. Other contacts continue in every case. When
 the isolated capture browser itself is unavailable (Docker stopped, or its daily capture check expired), the campaign
-shows *Waiting* instead of skipping contacts: run the capture check on the Setup page and it continues. When the isolated **mockup renderer** (the Docker engine or the `outreach-render:1` image) is unavailable, the Readiness row says which it is (engine unreachable, with the Docker context and endpoint the application uses; image missing or outdated; a failing render) and the mockup steps of every campaign wait with a bounded retry (one minute, doubling to fifteen) instead of using design attempts or skipping contacts; readiness is checked before a design is requested, and a design that arrived while Docker disappeared is kept in its revision and rendered later without a new model request. When a local AI limit refuses a run (on tier `"paid"` the estimated daily cost `limits.max_cost_usd_per_day`; on every tier the daily run count `limits.max_runs_per_day` and the request cap), the campaign waits and shows the limiting field, the unrounded accounting and the next time a run is allowed; no attempt is used. On the free tier the Readiness row reads *Free tier — no local monetary budget enforced*, shows local daily runs as unlimited when `max_runs_per_day` is `0`, and lists the request cap and provider waits separately; dollar figures there are a paid-price equivalent for information, never money owed. Every AI error carries a fixed code and is classified the same way whether it was raised, returned or wrapped: configuration or credentials block the campaign (a corrected `config\ai.json` ends that wait within a minute; a refusal by the provider, such as an unknown model, waits its full 15 minutes because only another request can tell), local limits and locks wait, a temporary provider failure or the provider's own quota is a shared cooldown that honours Retry-After (even beyond an hour; a daily quota without reset information waits an hour at once), and only invalid generated content, evidence problems or unknown errors use an attempt. When the same unrecognised failure hits two different contacts in a row at one step, the campaign waits 15 minutes instead of using more attempts, so one shared fault never skips the whole list. An unavailable email-picture renderer is an infrastructure wait too. If the dashboard stops answering, pages say so (*The dashboard server did not answer*, with how to restart it and sign in again) instead of the browser's bare *Failed to fetch*; a change is never repeated automatically. `ai-renderer-status --smoke` renders one synthetic page through the same isolated path.
+shows *Waiting* instead of skipping contacts: run the capture check under Settings → Advanced tools → Full setup check and it continues. When the isolated **mockup renderer** (the Docker engine or the `outreach-render:1` image) is unavailable, the Readiness row says which it is (engine unreachable, with the Docker context and endpoint the application uses; image missing or outdated; a failing render) and the mockup steps of every campaign wait with a bounded retry (one minute, doubling to fifteen) instead of using design attempts or skipping contacts; readiness is checked before a design is requested, and a design that arrived while Docker disappeared is kept in its revision and rendered later without a new model request. When a local AI limit refuses a run (on tier `"paid"` the estimated daily cost `limits.max_cost_usd_per_day`; on every tier the daily run count `limits.max_runs_per_day` and the request cap), the campaign waits and shows the limiting field, the unrounded accounting and the next time a run is allowed; no attempt is used. On the free tier the Readiness row reads *Free tier — no local monetary budget enforced*, shows local daily runs as unlimited when `max_runs_per_day` is `0`, and lists the request cap and provider waits separately; dollar figures there are a paid-price equivalent for information, never money owed. Every AI error carries a fixed code and is classified the same way whether it was raised, returned or wrapped: configuration or credentials block the campaign (a corrected `config\ai.json` ends that wait within a minute; a refusal by the provider, such as an unknown model, waits its full 15 minutes because only another request can tell), local limits and locks wait, a temporary provider failure or the provider's own quota is a shared cooldown that honours Retry-After (even beyond an hour; a daily quota without reset information waits an hour at once), and only invalid generated content, evidence problems or unknown errors use an attempt. When the same unrecognised failure hits two different contacts in a row at one step, the campaign waits 15 minutes instead of using more attempts, so one shared fault never skips the whole list. An unavailable email-picture renderer is an infrastructure wait too. If the dashboard stops answering, pages say so (*The dashboard server did not answer*, with how to restart it and sign in again) instead of the browser's bare *Failed to fetch*; a change is never repeated automatically. `ai-renderer-status --smoke` renders one synthetic page through the same isolated path.
 
 **Prospects without a usable website page.** Each contact's website standing is recorded and shown: the business's
 own pages were read; the address led to another site (a parent, affiliate or unrelated site, whose pages are not
@@ -1466,13 +1847,14 @@ dashboard), the campaign first reconciles that attempt from the mailbox's Sent e
 submitted: the message may go once. Found in Sent: it is recorded as sent. Still unknown: sending stays stopped and
 the page says so.
 
-**Start, pause, resume.** Enter your name and press **Start** (tick *Also resume the paused mailer* the first time:
-a new mailer starts paused). **Pause** stops new steps at once and stops a waiting send at its pacing wait, never in
-the middle of a submission; **Resume** continues. The page refreshes every five seconds: counts, each contact's step,
-state and reason with links to its mockups and message, and the activity log.
+**Start, pause, resume.** Press **Start** on the campaign page (the first time **Resume sending and start**: a new
+mailer starts paused; your name from Settings is recorded). **Pause** stops new steps at once and stops a waiting send
+at its pacing wait, never in the middle of a submission; **Resume** continues. The page refreshes every five seconds
+while it is shown: counts, the next send or what it waits for, recent sends, skipped contacts with reasons and the
+recipient list.
 
 **Background operation.** The scheduler runs inside the dashboard process: every few seconds it submits the next step
-of each running campaign as an ordinary dashboard job (see **Jobs**), one preparation at a time, with request keys that
+of each running campaign as an ordinary dashboard job (Settings → Advanced tools → Background tasks), one preparation at a time, with request keys that
 prevent duplicate jobs. Only one dashboard process per workspace runs: a second start is refused, so there is never a
 second scheduler. Progress, pauses and the policy are stored in `output/automation/automation.db`; after a restart a
 running campaign continues from its last completed step (an interrupted model step counts as one attempt), a paused one
@@ -1496,7 +1878,7 @@ or any console folder, also when paths contain spaces. The dashboard writes its 
 sleep when plugged in); nothing runs in the cloud, and a sleeping computer simply resumes the schedule when it wakes.
 
 **Persistent Gmail access (no hourly sign-in).** A normal Gmail sign-in lasts about an hour. For unattended
-campaigns, connect persistent access once: **Automatic campaigns → Readiness → Connect persistent Gmail access**
+campaigns, connect persistent access once: **Settings → Gmail connection → Connect Gmail**
 (the same Google consent screen; allow reading and sending). Google then grants offline access: the refresh
 credential is stored in **Windows Credential Manager** for your Windows account (never in a file, the project
 folder, a synchronised cloud folder, a log or the dashboard), and the dashboard renews the hour-long access token automatically before
@@ -1524,14 +1906,12 @@ proposals; no provider request, nothing leaves the computer. Delete the folder a
 
 **One-time setup:**
 
-1. Contacts with valid email addresses, a registered commercial campaign, AI generation and the renderer ready, a
-   sender configured, and the Google OAuth client (Setup) as for manual sending.
+1. Steps 1–4, `mail-init` (Step 6) and the Google OAuth client (Step 7). For the AI-assisted mode also AI
+   generation ([Reference K](#k-ai-concepts-optional)) and Docker for the capture browser and renderer.
 2. Start the dashboard (double-click `scripts\outreach-control.cmd`, **Start**, then **Open dashboard**).
-3. **Automatic campaigns → Readiness → Connect persistent Gmail access**, complete Google's consent; the row shows
-   *Persistent for …*.
-4. **New automatic campaign**: campaign, sender, contacts, what to propose, limits, your name and the authorization
-   statement; type the campaign name; **Save policy**. Enter your name, tick *Also resume the paused mailer* the first
-   time, **Start**.
+3. **Signature**: postal address and opt-out sentence (D2). **Settings**: your name, then **Gmail connection →
+   Connect Gmail**, complete Google's consent; the row shows the persistent connection.
+4. **CSV uploads → Create campaign**, write the email, **Save email**, **Start** (D4–D6).
 5. Optional: `scripts\outreach-control.cmd -Action EnableAutostart`.
 
 **Daily**: nothing is required. Keep the computer on and online; open the launcher (or the dashboard page) to check the
@@ -2144,13 +2524,13 @@ Records that one specific mailbox event (shown in `mail-status`) does not concer
 - All options except `--database` are required. It never removes reply holds, opt-outs or bounce holds.
 
 ### `mail-pacing`
-Shows the mailbox-wide pacing that every campaign on this mailbox shares (and when it next allows a send), or changes it. The same as *Automatic campaigns → Readiness → Mailbox pacing → Change*.
+Shows the mailbox-wide pacing that every campaign on this mailbox shares (and when it next allows a send), or changes it. The same as *Settings → Sending → Change the pacing*.
 - **Changes:** with values: writes database (new configuration and a log entry) and `output\mailer\mail.json` (its configuration hash and history) · **Contacts:** none; never sends · **Needs first:** `mail-init`; no pending or unknown send attempt (reconcile first).
 - **Syntax:** `python -m app mail-pacing [--daily-limit N] [--window-limit N] [--window-seconds N] [--poll-max-age N] [--operator NAME --reason TEXT] [--database DB]`
 
 | Option | Req. | Meaning (default) |
 |---|---|---|
-| `--daily-limit` | no | Sends per 24 hours across all campaigns (1-500). |
+| `--daily-limit` | no | Sends per 24 hours across all campaigns (0-500; `0` = no local daily count cap: the pacing window, Gmail's own limits and its refusals still apply). |
 | `--window-limit` | no | Sends allowed inside one pacing window (1-50). |
 | `--window-seconds` | no | Length of the pacing window in seconds (60-86400). Closest spacing = window / sends per window. |
 | `--poll-max-age` | no | Seconds a mailbox read stays fresh enough to send (30-300); an older view is read first. |
@@ -2287,11 +2667,59 @@ Creates a short-lived Gmail access token after you sign in to Google in your bro
 
 ## 6a. Local dashboard (optional)
 
-The dashboard runs the everyday workflow in your browser, with the same functions and checks
-as the commands: **import contacts → capture and review website evidence → create concepts
-and mockups → compose the email → preview and approve the exact message → dry run and send
-→ sync and review replies.** Each campaign's **Workflow** tab shows, per contact, the next
-step and the exact reason when something blocks it. Long operations (imports, captures,
+**Everyday workflow (three sections).** The sidebar has exactly three sections, plus a small **Settings** control:
+
+1. **CSV uploads**: choose a CSV. The columns are recognized automatically (business name and email are required;
+   contact name, industry, city, state, country, website and opening line are used when present); only when the
+   business-name or email column is not recognized does it ask which column holds them. A preview shows a few rows and
+   counts: contacts to email, contacts already in your records (their details are updated from the file), repeated
+   addresses (used once), unusable rows (with the reason in plain words) and contacts that earlier records stop
+   (emailed before in any campaign, opted out, suppressed, replied or bounced, marked do not contact, outside your
+   countries, example addresses). The counts are a preview; every contact is checked again when it is prepared and
+   right before each send. Name the campaign, choose the email text to start from (a copy of an earlier campaign's
+   email, or a new one) and press **Create campaign**: the file is imported and the campaign contains **exactly the
+   rows of that file**, never other stored contacts. A double click or a repeated request creates one campaign; one
+   upload makes at most one campaign.
+2. **Campaigns**: the list shows each campaign's status (Draft, Running, Paused, Completed, Needs attention), its
+   contacts, preparing, ready, sent and skipped counts, and the next send time or what it waits for. A campaign page
+   holds the email (subject, text and optional versions by industry; **Preview with this campaign's contacts**;
+   **Save email** stores a new numbered version and puts it in use for the campaign, the campaign-level approval), the
+   signature it uses, **Start / Pause / Resume**, recent sends, skipped contacts with their reasons and a collapsible
+   list of every recipient and outcome. After Start the existing automatic workflow prepares each email and sends it
+   as soon as it is ready and its paced slot comes (it never waits for the whole list); progress survives restarts
+   and nothing is sent twice. Changing the email while paused prepares unsent emails again. **More → Delete
+   campaign** removes the campaign (below).
+3. **Signature**: your name, business name, website, phone (with **Show the phone number in emails**), closing
+   words, banner image and its description, postal address, opt-out sentence and reply-to address, with a live
+   preview. Saving validates and backs up `config/business.json` as before; a changed footer or banner is a new
+   sender file (files are never edited). Pause running campaigns first: unsent prepared emails of every campaign are
+   then prepared again with the new signature; emails already sent keep theirs.
+
+**Settings** (the small control at the bottom of the sidebar) holds your name (recorded with campaign actions; asked
+once), the Gmail connection with **Connect / Reconnect Gmail**, whether sending is unlocked or paused, the mailbox
+pacing, recent problems with what to do, and **Advanced tools**: the full setup check, background tasks (logs),
+mailbox events, the optional AI proposal mockups, concepts, manual emails, website evidence, manual sending and the
+outbox. They open only when chosen; no page that is not shown loads or refreshes anything.
+
+Replies, opt-outs, bounces, suppressions and uncertain sends are still read and settled in the background; answer
+conversations in Gmail itself. There are no follow-up sequences, meeting scheduling or automatic replies.
+
+**Deleting a campaign** (*Campaigns → More → Delete campaign*). The confirmation lists what is removed and what
+stays. The campaign is paused first and no new step starts; an email being sent finishes first. While a send of the
+campaign has an uncertain outcome, deletion waits: *Check uncertain sends* reads Gmail's Sent folder (never resends).
+Removed: the campaign with its email versions, settings and history; prepared emails that were never sent (they can no
+longer be sent); contact records nothing else needs; the uploaded CSV; and the packages and review files of the unsent
+emails. Kept: every email already sent with its delivery record (emails cannot be unsent, and the address is never
+emailed again automatically, even when the same file is uploaded again); opt-outs, suppressions, reply and bounce
+holds and recorded decisions; contact records another campaign or a stop record still needs; the campaign name stays
+reserved; a log entry with counts only. Deletion is resumed automatically if it is interrupted, and a step that
+finishes after the request changes nothing.
+
+The **Advanced tools** run the manual evidence workflow of Steps 8–15 in your browser, with
+the same functions and checks as the commands: **import contacts → capture and review website
+evidence → create concepts and mockups → compose the email → preview and approve the exact
+message → dry run and send → sync and review replies.** On **Manual sending**, each campaign's
+**Workflow** tab shows, per contact, the next step and the exact reason when something blocks it. Long operations (imports, captures,
 picture rendering, previews, approvals, Gmail sign-in, inbox sync, send runs) run as jobs
 with progress, a log, cancellation where it is safe, and what to do next if they fail. It is
 optional: every step stays available on the command line.
@@ -2300,16 +2728,23 @@ Pages:
 
 | Page | What you do there | Same as |
 |---|---|---|
-| Setup | See whether the ledger, identity, sender file, capture runtime, picture renderer and Gmail connection are ready, with the fix for anything missing; check the capture runtime; sign in to Gmail and choose the token to use | `capture-doctor --verify`, `scripts\gmail_readonly_oauth.py --authorize-mailer` |
-| Contacts | Import a CSV (a valid address is enough); mark a contact do-not-contact (or record permission you hold); add suppressions | `mail-import`, `record-eligibility`, `mail-suppress` |
+| CSV uploads | Upload a contact CSV, check the preview counts and create a campaign from exactly those rows | `mail-import`, `campaign-create` |
+| Campaigns | Write, preview and save the email; Start, Pause, Resume; progress, recipients and outcomes; delete a campaign | `automation-template`, `automation-mode` |
+| Signature | Name, business, website, phone visibility, closing, banner and footer with a live preview | `config\business.json` and the `sender.json` file of Step 6 |
+| Settings | Your name, Gmail connection, sending state, mailbox pacing, recent problems, Advanced tools | `mail-pacing` |
+
+Advanced tools (Settings → Advanced tools; optional, not needed for email campaigns):
+
+| Page | What you do there | Same as |
+|---|---|---|
+| Full setup check | See whether the ledger, identity, sender file, capture runtime, picture renderer and Gmail connection are ready, with the fix for anything missing; check the capture runtime; sign in to Gmail and choose the token to use | `capture-doctor --verify`, `scripts\gmail_readonly_oauth.py --authorize-mailer` |
 | Evidence | Capture up to three contacts' websites, automatically or by naming up to three pages; read the observed text and screenshots | `queue-captures` + `run-captures` |
 | Concepts & mockups | Generate a template concept from quotations you select in the captured text; upload SVG mockups you drew; preview desktop and mobile; render the email pictures | `concept-preview`, `concept-raster` |
 | Emails | Compose an email linked to its quotations, with optional mockups; preview the exact message with its pictures; prepare exact messages as **held** Outbox messages (content review only, no approval to send); approve exact recipients | `mail-import-draft`, `mail-render`, `mail-approve` |
 | Outbox | Every stored message with its state; per message the exact headers, HTML and text parts, image hashes, the package and mockup revision it came from, and **Export .eml** (the stored bytes, hash-verified) | `email-draft-status` |
-| Campaigns | Register a campaign; follow each contact's workflow; dry run, send, pause, resume, reconcile | `campaign-create`, `mail-status`, `mail-send`, `mail-pause`, `mail-resume`, `mail-reconcile` |
-| Inbox | Read the mailbox and review related events | `mail-poll`, `mail-review-event` |
-| Senders | Create a sender file (footer, reply address, signature banner) with a live preview | the `sender.json` file of Step 6 |
-| Settings | Edit the business identity, including the subject template, signature text and concept colours | `config\business.json` |
+| Manual sending | Register a campaign; follow each contact's workflow; dry run, send, pause, resume, reconcile | `campaign-create`, `mail-status`, `mail-send`, `mail-pause`, `mail-resume`, `mail-reconcile` |
+| Mailbox events | Read the mailbox and review related events | `mail-poll`, `mail-review-event` |
+| Background tasks | Every preparation, send and mailbox task with its log | — |
 
 The **Concepts** page fills a fixed template with your quotations and wording (no AI); mockups there
 are SVG files you draw (see "Mockups" in Part 2). The separate **AI concepts** page generates a
@@ -2327,6 +2762,10 @@ What it does and does not do:
   run is bound to the dry-run plan you reviewed and asks you to type the campaign name.
 - "Accepted by Gmail API" is shown as such, never as inbox delivery. Counts come only from
   the ledger.
+- The campaign list and pages, Manual sending and Outbox show each message's recorded state (approval, stops, attempts) and load in about a
+  second; the exact content is verified when you open a campaign or a message, in a dry run, and again before each
+  send. A page you return to shows its previous data with the time it was loaded while it refreshes; if the dashboard
+  does not answer, the page says so and offers **Retry** instead of loading forever.
 - When the dashboard stops, a running or queued job is marked *interrupted* and never
   continues by itself. Check the ledger, then start it again explicitly. A send run that was
   interrupted is settled with **Reconcile** (as `mail-reconcile`) before anything else is sent;
@@ -2346,7 +2785,7 @@ What stays on the command line, and why:
 | Command(s) | Why it is not in the dashboard |
 |---|---|
 | `mail-init` | Creates the ledger once with sending limits that can never change; the dashboard opens an existing ledger. |
-| Installing Python, Docker, the capture image, `.venv-oauth` and the Google OAuth client file | One-time computer setup outside the application. The **Setup** page shows each missing part and the exact command. |
+| Installing Python, Docker, the capture image, `.venv-oauth` and the Google OAuth client file | One-time computer setup outside the application. **Settings → Advanced tools → Full setup check** shows each missing part and the exact command. |
 | `concept-raster` with your own font files | The dashboard renders with installed fonts (Arial, Segoe UI, Calibri, Verdana or DejaVu Sans) only. |
 | `concept-status`, `concept-review` | Older package content-review records; the exact-message approval replaces them in the mailer workflow. |
 | `email-readiness`, `email-materialize`, `email-draft-status`, `email-final-view`, `email-final-review`, `email-revise`, `email-draft-export` | The older offline materialization path into the operational database, superseded by previews and approvals in the mailer ledger. |
@@ -2361,7 +2800,7 @@ the files in `dashboard\src\`: then run `npm ci` and `npm run build` in `dashboa
 Starts the local dashboard for the mailer ledger.
 - **Changes:** writes `output\dashboard\` (its job list, uploaded CSV files and settings); uploaded mockups go to `data\mockups\`, signature banners to `data\email-signature\` and new sender files to `output\mailer-inputs\` (always new files); the actions you take in it change the ledger like the matching commands · **Contacts:** none when started; websites only in capture jobs you start; Gmail only in jobs you start (sign-in, inbox sync, reconcile, send) · **Needs first:** `mail-init`; business identity.
 - **Syntax:** `python -m app dashboard [--port 8765] [--enable-sending] [--open] [--database DB]`
-- `--open` opens the sign-in link in your browser. Stop it with Ctrl+C. Choose the Gmail token on the **Setup** page before syncing or sending; the dashboard stores the file name only.
+- `--open` opens the sign-in link in your browser. Stop it with Ctrl+C. Connect Gmail under **Settings → Gmail connection**; for the manual workflow choose a short-lived token under **Settings → Advanced tools → Full setup check** (the dashboard stores the file name only).
 
 ```powershell
 & .\.venv\Scripts\python.exe -B -m app dashboard --open
@@ -2404,7 +2843,7 @@ Shows, or explicitly sets, the cap on live provider requests of this installatio
 - **Syntax:** `python -m app ai-request-cap [--set N --operator NAME --note TEXT] [--database DB]`
 
 ### `automation-requeue`
-Lists every skipped contact of one automatic campaign with its classified reason, and requeues the recoverable ones (the earlier eligibility rule, a temporarily unavailable capture browser, a page larger than an earlier capture limit, a temporary AI provider problem, the mockup renderer unavailable, a local daily AI limit). The same as **Requeue them** on the campaign's card.
+Lists every skipped contact of one automatic campaign with its classified reason, and requeues the recoverable ones (the earlier eligibility rule, a temporarily unavailable capture browser, a page larger than an earlier capture limit, a temporary AI provider problem, the mockup renderer unavailable, a local daily AI limit). On the campaign page, *Skipped and problems → Try the … contact(s) without template data again* requeues the template-data kind.
 - **Changes:** with `--execute`, writes `output\automation\automation.db` (after a backup in `output\automation\backups\`) · **Contacts:** none; never sends · **Needs first:** the campaign is not running (pause it first).
 - **Syntax:** `python -m app automation-requeue CAMPAIGN --operator NAME [--kind KIND ...] [--execute] [--database DB]`
 
@@ -2437,6 +2876,62 @@ Lists the attempts of unfinished contacts of one automatic campaign that were us
 ```
 
 - Only attempts that still count at the contact's current step (after its last requeue or restoration) are considered. Sent, uncertain, ready, skipped, failed and stopped contacts are never changed (skipped ones are for `automation-requeue`); the contact keeps its step and finished work; the campaign stays paused or stopped. Running it again changes nothing.
+
+### `automation-template`
+Lists, saves or previews the email template of a template email-only campaign (Reference L). The same as the **Email** section of the campaign page.
+- **Changes:** with `--save` (without `--preview`), adds a new immutable template version to `output\automation\automation.db`; it is used only after `automation-mode` activates it · **Contacts:** none; never sends · **Needs first:** nothing for listing; contacts in the campaign's policy for previews.
+- **Syntax:** `python -m app automation-template CAMPAIGN [--save FILE --operator NAME [--note TEXT]] [--preview [--version N] [--limit N]] [--database DB]`
+
+| Option | Req. | Meaning (default) |
+|---|---|---|
+| `CAMPAIGN` | yes | The automatic campaign's name. |
+| `--save` | no | A JSON file with `subject`, `body` and optional `variants` (`name`, `match`, `subject`, `body`): validated and saved as the next version; with `--preview`, previewed without saving. |
+| `--preview` | no | Personalized previews for real contacts of the campaign and every contact the text cannot prepare. |
+| `--version` | no | The saved version to preview (default: the activated one). |
+| `--limit` | no | How many previews (1-20, default 8). |
+| `--operator` | with `--save` | Your name, recorded with the version. |
+| `--note` | no | A note saved with the version. |
+
+```powershell
+& .\.venv\Scripts\python.exe -B -m app automation-template '<campaign>' --save template.json --preview
+```
+
+### `automation-mode`
+Checks, then saves a new policy version that changes only the preparation mode (`template_email` or `ai_mockups`), the activated template version, the sender file and/or the campaign's limits (sends per 24 hours, seconds between sends). This is the campaign-level approval of the template; no email needs a separate approval. **Save email** and *Advanced settings* on the campaign page do the same for the template and the mode; the two limits are changed only here.
+- **Changes:** with `--execute`, a new policy version in `output\automation\automation.db`; unsent messages made from an earlier template are prepared again (their send authorization is revoked in the mailer ledger) · **Contacts:** none; never sends · **Needs first:** the campaign is not running; for `template_email`, a saved template that prepares every unfinished contact.
+- **Syntax:** `python -m app automation-mode CAMPAIGN --mode MODE --operator NAME [--template-version N] [--sender FILE] [--daily-sends N] [--send-interval SECONDS] [--execute] [--database DB]`
+
+| Option | Req. | Meaning (default) |
+|---|---|---|
+| `CAMPAIGN` | yes | The automatic campaign's name. |
+| `--mode` | yes | `template_email` (template email only) or `ai_mockups` (AI-assisted email and mockups). |
+| `--operator` | yes | Your name, recorded as enabling the new policy version. |
+| `--template-version` | for `template_email` | The template version to activate (default: the one already active). |
+| `--sender` | no | Another sender file in `output\mailer-inputs` (default: unchanged). |
+| `--daily-sends` | no | The campaign's sends per 24 hours; `0` = no additional campaign daily count cap (default: unchanged). |
+| `--send-interval` | no | Seconds between this campaign's sends, 10–86400 (default: unchanged; a new email campaign copies the value of the most recent one, else 60). The campaign page's **Sending pace** card does the same. The mailbox pacing and Gmail's limits still apply. |
+| `--execute` | no | Save. Without it the command only checks and lists the contacts the template cannot prepare. |
+
+```powershell
+& .\.venv\Scripts\python.exe -B -m app automation-mode '<campaign>' --mode template_email --template-version 1 --operator '<your name>'
+```
+
+### `automation-convert`
+Previews, then applies, the move of a campaign's contacts to its policy's preparation mode: contacts waiting at a step of the other mode, and contacts skipped or failed only because of a step that mode does not have. The same as *Advanced settings → Preview conversion to this mode* on the campaign page.
+- **Changes:** with `--execute`, writes `output\automation\automation.db` and revokes unsent send authorizations in the mailer ledger, after backing up both in `output\automation\backups\` · **Contacts:** none; never sends · **Needs first:** the campaign is not running (pause it first) and its policy uses the target mode (`automation-mode`).
+- **Syntax:** `python -m app automation-convert CAMPAIGN --operator NAME [--execute] [--database DB]`
+
+| Option | Req. | Meaning (default) |
+|---|---|---|
+| `CAMPAIGN` | yes | The automatic campaign's name. |
+| `--operator` | yes | Your name, recorded with each converted contact. |
+| `--execute` | no | Apply. Without it the command only lists what it would convert, and why the others stay. |
+
+```powershell
+& .\.venv\Scripts\python.exe -B -m app automation-convert '<campaign>' --operator '<your name>'
+```
+
+- Never changed: sent, uncertain, replied, opted-out and suppressed contacts, contacts with a send attempt for their address in any campaign, and contacts that fail a current check (listed with the reason). Converted contacts restart at the first check with no attempts; earlier briefs, designs and messages stay as history. The campaign stays paused or stopped; running it again changes nothing.
 
 ### Script: `scripts\dashboard_demo.py`
 Runs the dashboard on synthetic demo data with a simulated Gmail mailbox, to try it out safely.

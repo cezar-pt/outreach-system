@@ -15,7 +15,7 @@ const TABS = { workflow: 'Workflow', messages: 'Messages', batches: 'Review batc
 const STEP_LABELS = { contact: 'Contact', evidence: 'Evidence', email: 'Email', mockups: 'Pictures', review: 'Preview',
   approval: 'Approval', send: 'Send', replies: 'Replies' };
 // Where each next step is done in the dashboard.
-const STEP_LINKS = { contact: '/leads', evidence: '/evidence', email: '/drafts', mockups: '/concepts', review: '/drafts',
+const STEP_LINKS = { contact: '/uploads', evidence: '/evidence', email: '/drafts', mockups: '/concepts', review: '/drafts',
   approval: '/drafts', replies: '/inbox' };
 
 function Workflow({ name, onSend }) {
@@ -26,7 +26,7 @@ function Workflow({ name, onSend }) {
         <div className="space-y-4">
           <Note>{flow.note} Contacts in this campaign's target countries are listed.</Note>
           <Blockers items={flow.global_blockers} />
-          {!flow.contacts.length ? <Empty>No imported contact is in this campaign's target countries. <Link to="/leads">Import contacts</Link>.</Empty> : (
+          {!flow.contacts.length ? <Empty>No imported contact is in this campaign's target countries. <Link to="/uploads">Upload contacts</Link>.</Empty> : (
             <div className="overflow-auto rounded-lg border border-gray-200 bg-white">
               <table className="data">
                 <thead>
@@ -236,7 +236,7 @@ function SendPanel({ name, data, reload }) {
               rows={[
                 ['Would send to', plan.would_send.length ? plan.would_send.join(', ') : 'nobody'],
                 ['Reads the mailbox first', plan.would_poll_first ? 'yes (last read is not fresh)' : 'no'],
-                ['Quota now', `${plan.quota.daily_remaining} today, ${plan.quota.window_remaining} in this window`],
+                ['Quota now', `${plan.quota.daily_remaining ?? 'no local daily cap'} today, ${plan.quota.window_remaining} in this window`],
               ]}
             />
           </div>
@@ -298,7 +298,7 @@ function Targeting({ data }) {
   );
 }
 
-export default function CampaignDetail() {
+export default function ManualCampaignDetail() {
   const { name } = useParams();
   const resource = useResource(`/campaigns/${encodeURIComponent(name)}`);
   const [tab, setTab] = useState(() => (TABS[window.location.hash.slice(1)] ? window.location.hash.slice(1) : 'workflow'));

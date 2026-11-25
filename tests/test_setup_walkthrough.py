@@ -129,7 +129,7 @@ def test_documented_first_run_on_an_empty_folder(tmp_path, monkeypatch, request)
 
     # Step 4: the business identity, from the shipped template with every placeholder replaced.
     template = json.loads((Path(__file__).resolve().parents[1] / 'config/business.example.json').read_text(encoding='utf-8'))
-    assert set(template) == set(NORTHWIND) | {'positioning', 'email_language'}
+    assert set(template) == set(NORTHWIND) | {'positioning', 'email_language', 'subject_template'}
     filled = {**template, **NORTHWIND, 'positioning': 'a synthetic studio that designs ordering tools for test kitchens'}
     (config / 'business.json').write_text(json.dumps(filled), encoding='utf-8')
     monkeypatch.setenv('OUTREACH_BUSINESS_CONFIG', str(config / 'business.json'))

@@ -20,44 +20,203 @@ export function Page({ title, actions, children, subtitle }) {
   );
 }
 
+// The last answer of each read, kept while the dashboard tab stays open, so a page you return to shows what it
+// showed before (marked with its time) while it loads again. DISPLAY ONLY: no send, approval or other change ever
+// relies on it; the server checks every gate itself at the moment of the action.
+const cache = new Map();
+const CACHE_SIZE = 40;
+
+function remember(path, data, at) {
+  cache.delete(path);
+  cache.set(path, { data, at });
+  while (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value);
+}
+
+export function forgetCachedReads() {
+  cache.clear();
+}
+
 // Loads one API resource; reload() refreshes it. Errors keep the server's explanation and hint.
+//
+// - At most ONE request per resource at a time: the first load, the periodic refresh and reload() share it. A reload()
+//   while a request is open runs once more after it (an action's result is never missed), never in parallel.
+// - Leaving the page or changing the path aborts the open request; an answer that arrives anyway for an earlier path
+//   or an earlier mount is ignored, so it can never replace the page's data.
+// - A failed refresh keeps the last data (with the error shown); a read that gets no answer in time ends with an
+//   explained error instead of an endless spinner.
+// - Periodic refreshes pause while the browser tab is hidden and run once when it is shown again.
+// Returned: data, error, loading (nothing to show yet), refreshing (a request is open), updatedAt (ms of the data shown),
+// cached (the data shown comes from an earlier visit and has not been reloaded yet), reload().
 export function useResource(path, { interval } = {}) {
-  const [state, setState] = useState({ data: null, error: null, loading: true });
-  const mounted = useRef(true);
-  const load = useCallback(async () => {
-    if (!path) return;
-    try {
-      const data = await api.get(path);
-      if (mounted.current) setState({ data, error: null, loading: false });
-    } catch (error) {
-      if (mounted.current) setState((s) => ({ data: s.data, error, loading: false }));
+  const initial = () => {
+    const known = path ? cache.get(path) : null;
+    return { data: known?.data ?? null, error: null, loading: !!path && !known, refreshing: !!path,
+      updatedAt: known?.at ?? null, cached: !!known };
+  };
+  const [state, setState] = useState(initial);
+  const generation = useRef(0);
+  const open = useRef(null); // { promise, controller } of the request in flight for this generation
+  const again = useRef(false);
+
+  const load = useCallback(() => {
+    if (!path) return Promise.resolve();
+    if (open.current) {
+      again.current = true;
+      return open.current.promise;
     }
+    const mine = generation.current;
+    const controller = new AbortController();
+    const current = () => generation.current === mine && !controller.signal.aborted;
+    setState((s) => (s.refreshing ? s : { ...s, refreshing: true }));
+    const promise = (async () => {
+      try {
+        do {
+          again.current = false;
+          try {
+            const data = await api.get(path, { signal: controller.signal });
+            if (!current()) return;
+            const at = Date.now();
+            remember(path, data, at);
+            setState({ data, error: null, loading: false, refreshing: again.current, updatedAt: at, cached: false });
+          } catch (error) {
+            if (!current() || error.kind === 'aborted') return;
+            setState((s) => ({ ...s, error, loading: false, refreshing: again.current }));
+          }
+        } while (again.current && current());
+      } finally {
+        if (generation.current === mine) open.current = null;
+      }
+    })();
+    open.current = { promise, controller };
+    return promise;
   }, [path]);
+
   useEffect(() => {
-    mounted.current = true;
-    setState({ data: null, error: null, loading: true });
+    generation.current += 1;
+    open.current?.controller.abort();
+    open.current = null;
+    again.current = false;
+    setState(initial());
     load();
-    const timer = interval ? setInterval(load, interval) : null;
-    return () => {
-      mounted.current = false;
-      if (timer) clearInterval(timer);
+    const refresh = () => {
+      if (!document.hidden && !open.current) load();
     };
-  }, [load, interval]);
+    const timer = interval ? setInterval(refresh, interval) : null;
+    const shown = () => {
+      if (interval && !document.hidden) refresh();
+    };
+    document.addEventListener('visibilitychange', shown);
+    return () => {
+      generation.current += 1;
+      open.current?.controller.abort();
+      open.current = null;
+      if (timer) clearInterval(timer);
+      document.removeEventListener('visibilitychange', shown);
+    };
+  }, [load, interval]); // eslint-disable-line react-hooks/exhaustive-deps -- initial() reads only `path`, already in load
   return { ...state, reload: load };
 }
+
+function age(ms) {
+  const seconds = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (seconds < 60) return `${seconds} s ago`;
+  return `${Math.round(seconds / 60)} min ago`;
+}
+
+// While a page shows data from an earlier visit, or the last refresh failed, a small fixed note says how old the data
+// is (fixed, so it never moves the page under the pointer).
+function Freshness({ resource }) {
+  const [, tick] = useState(0);
+  const stale = resource.data && (resource.cached || resource.error);
+  useEffect(() => {
+    if (!stale) return undefined;
+    const timer = setInterval(() => tick((n) => n + 1), 5000);
+    return () => clearInterval(timer);
+  }, [stale]);
+  if (!stale || !resource.updatedAt) return null;
+  const time = new Date(resource.updatedAt).toLocaleTimeString();
+  return (
+    <div role="status" data-testid="freshness"
+      className={cn('fixed bottom-3 right-3 z-30 rounded-md px-3 py-1.5 text-xs shadow',
+        resource.error ? 'bg-amber-100 text-amber-900' : 'bg-gray-800 text-gray-100')}>
+      {resource.error ? `Could not refresh; showing data from ${time} (${age(resource.updatedAt)})`
+        : `Showing data from ${time} (${age(resource.updatedAt)}) · ${resource.refreshing ? 'refreshing…' : 'not refreshed'}`}
+    </div>
+  );
+}
+
+// Service messages begin with a fixed code for logs and the CLI ("automation_policy_invalid: …"); the page shows the
+// explanation only.
+export const plainMessage = (text) => String(text || '').replace(/^[a-z][a-z0-9_]+:\s*/, '');
 
 export function ErrorBox({ error, className }) {
   if (!error) return null;
   return (
     <div className={cn('rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800', className)} role="alert">
-      <div className="font-medium">{error.message}</div>
+      <div className="font-medium">{plainMessage(error.message)}</div>
       {error.hint && <div className="mt-1 text-red-700">{error.hint}</div>}
     </div>
   );
 }
 
+// Secondary actions behind a small "More" button (closes when an item is chosen or the pointer clicks elsewhere).
+export function Menu({ label = 'More', children, align = 'right' }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const close = (e) => { if (!box.current?.contains(e.target)) setOpen(false); };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [open]);
+  return (
+    <div className="relative" ref={box}>
+      <button type="button" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}
+        className="inline-flex h-10 items-center rounded-md border border-gray-300 bg-white px-3 text-sm text-gray-700 hover:bg-gray-50">
+        {label} ▾
+      </button>
+      {open && (
+        <div role="menu" onClick={() => setOpen(false)}
+          className={cn('absolute z-30 mt-1 min-w-[14rem] rounded-md border border-gray-200 bg-white py-1 shadow-lg',
+            align === 'right' ? 'right-0' : 'left-0')}>
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function MenuItem({ onClick, danger, children }) {
+  return (
+    <button type="button" role="menuitem" onClick={onClick}
+      className={cn('block w-full px-3 py-2 text-left text-sm hover:bg-gray-50', danger ? 'text-red-700' : 'text-gray-800')}>
+      {children}
+    </button>
+  );
+}
+
 export function Loading({ what = 'Loading' }) {
-  return <div className="p-8 text-gray-400">{what}…</div>;
+  const [started] = useState(() => Date.now());
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const waited = Math.round((Date.now() - started) / 1000);
+  return (
+    <div className="p-8 text-gray-400">
+      {what}…{waited >= 3 && <span className="ml-2 text-xs">(waiting {waited} s)</span>}
+    </div>
+  );
+}
+
+function Retry({ resource }) {
+  return (
+    <button type="button" onClick={() => resource.reload()} disabled={resource.refreshing}
+      className="mt-2 rounded border border-red-300 bg-white px-2 py-0.5 text-xs text-red-800 disabled:opacity-50">
+      {resource.refreshing ? 'Retrying…' : 'Retry'}
+    </button>
+  );
 }
 
 export function Resource({ resource, children, what }) {
@@ -66,6 +225,7 @@ export function Resource({ resource, children, what }) {
     return (
       <div className="p-8">
         <ErrorBox error={resource.error} />
+        {resource.error && <Retry resource={resource} />}
       </div>
     );
   }
@@ -74,9 +234,11 @@ export function Resource({ resource, children, what }) {
       {resource.error && (
         <div className="px-8 pt-4">
           <ErrorBox error={resource.error} />
+          <Retry resource={resource} />
         </div>
       )}
       {children(resource.data)}
+      <Freshness resource={resource} />
     </>
   );
 }

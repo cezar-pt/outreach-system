@@ -1012,7 +1012,8 @@ def mail_status(campaign: str | None = None, database: Path | None = None):
 
 
 @app.command('mail-pacing')
-def mail_pacing(daily_limit: int | None = typer.Option(None, '--daily-limit', help='Sends per 24 hours (all campaigns).'),
+def mail_pacing(daily_limit: int | None = typer.Option(None, '--daily-limit', help='Sends per 24 hours (all campaigns); '
+                                                       '0 = no local daily count cap.'),
                 window_limit: int | None = typer.Option(None, '--window-limit', help='Sends per pacing window.'),
                 window_seconds: int | None = typer.Option(None, '--window-seconds', help='Length of the pacing window.'),
                 poll_max_age: int | None = typer.Option(None, '--poll-max-age',
@@ -1160,6 +1161,123 @@ def automation_attempts(campaign: str = typer.Argument(..., help='Automatic camp
     def action():
         store = automation.Store(mailer._root_of(ledger))
         return automation.restore_attempts(store, campaign, operator, execute=execute)
+    _mail_execute(action)
+
+
+@app.command('automation-template')
+def automation_template(campaign: str = typer.Argument(..., help='Automatic campaign name.'),
+                        save: Path | None = typer.Option(None, '--save', help='JSON file with subject, body and '
+                                                         'optional variants: saved as a new template version.'),
+                        preview: bool = typer.Option(False, '--preview', help='Show personalized previews for actual '
+                                                     'campaign contacts.'),
+                        version: int | None = typer.Option(None, '--version', help='Template version to preview '
+                                                           '(default: the activated one).'),
+                        limit: int = typer.Option(8, '--limit', min=1, max=20, help='Previews to show.'),
+                        operator: str | None = typer.Option(None, help='Your name (required to save).'),
+                        note: str | None = typer.Option(None, help='Optional note saved with the version.'),
+                        database: Path | None = None):
+    """Campaign email templates for the template email-only mode. Without options: list the saved versions and the
+    activated one. --save FILE: validate and save a new immutable version (not active until automation-mode
+    activates it). --preview [--version N | --save FILE]: personalized previews for actual campaign contacts and the
+    contacts the template cannot prepare. Never sends, prepares or approves anything."""
+    from app import automation, email_templates, mailer
+    ledger = _ledger(database)
+
+    def action():
+        store = automation.Store(mailer._root_of(ledger))
+        draft = None
+        if save is not None:
+            draft = json.loads(save.read_text(encoding='utf-8'))
+            if not isinstance(draft, dict):
+                raise ValueError('automation_template_invalid: the file holds a JSON object with subject and body.')
+        try:
+            if preview:
+                return automation.preview_template(store, ledger, campaign, version=version, body=draft, limit=limit)
+            if draft is not None:
+                if not operator:
+                    raise ValueError('automation_template_operator: --operator is required to save a template.')
+                return automation.save_template(store, campaign, draft, operator, note)
+        except email_templates.TemplateInvalid as exc:
+            raise ValueError(f'automation_template_invalid: {exc}') from None
+        policy = store.policy(campaign)
+        return {'campaign': campaign, 'mode': automation.mode(policy) if policy else None,
+                'active': ((policy or {}).get('template') or {}).get('version'),
+                'versions': store.templates(campaign), 'syntax': email_templates.describe(), 'emails_sent': 0}
+    _mail_execute(action)
+
+
+@app.command('automation-mode')
+def automation_mode(campaign: str = typer.Argument(..., help='Automatic campaign name.'),
+                    mode: str = typer.Option(..., '--mode', help='template_email (template email only) or '
+                                             'ai_mockups (AI-assisted email and mockups).'),
+                    operator: str = typer.Option(..., help='Your name (recorded as enabling the new policy version).'),
+                    template_version: int | None = typer.Option(None, '--template-version',
+                                                                help='Template version to activate (template_email).'),
+                    sender: str | None = typer.Option(None, '--sender', help='Sender file name in '
+                                                      'output/mailer-inputs (default: unchanged).'),
+                    daily_sends: int | None = typer.Option(None, '--daily-sends', min=0, max=500,
+                                                           help='Campaign sends per 24 hours; 0 = no additional '
+                                                                'campaign daily cap.'),
+                    send_interval: int | None = typer.Option(None, '--send-interval', min=10, max=86400,
+                                                             help="Seconds between this campaign's sends (at least "
+                                                                  '10; the mailbox pacing and Gmail limits still '
+                                                                  'apply).'),
+                    execute: bool = typer.Option(False, '--execute', help='Save the new policy version; without it '
+                                                 'only checks.'),
+                    database: Path | None = None):
+    """Change the preparation mode, activated template, sender, campaign daily cap or send interval of an automatic
+    campaign as a new policy version (the campaign-level authorization; nothing else changes). The campaign must not
+    be running and nothing starts. Template email-only mode checks that the template prepares every unfinished contact first.
+    Without --execute only the check runs. Contacts prepared under the other mode wait for automation-convert."""
+    from app import automation, mailer
+    ledger = _ledger(database)
+
+    def action():
+        store = automation.Store(mailer._root_of(ledger))
+        policy = store.policy(campaign)
+        if policy is None:
+            raise ValueError('automation_policy_missing: no automatic campaign with that name.')
+        limits = {k: v for k, v in (('daily_sends', daily_sends), ('min_interval_seconds', send_interval))
+                  if v is not None} or None
+        if not execute:
+            check = {'campaign': campaign, 'execute': False, 'current_mode': automation.mode(policy),
+                     'current_policy_version': policy['version'], 'requested_mode': mode, 'emails_sent': 0}
+            if mode == 'template_email':
+                number = template_version or (policy.get('template') or {}).get('version')
+                record = store.template(campaign, number) if number else None
+                if record is None:
+                    raise ValueError('automation_template_missing: save a template (automation-template --save) and '
+                                     'name it with --template-version.')
+                failing, variants = automation.template_check(store, ledger, campaign, record, policy['lead_ids'],
+                                                              automation._finished_ids(store, campaign))
+                check.update(template_version=number, variants=variants, failing=failing,
+                             ready_to_activate=not failing)
+            return check
+        return automation.activate(store, ledger, mailer._root_of(ledger), campaign, operator, mode_name=mode,
+                                   active_countries=Settings.load().active_countries, template_version=template_version,
+                                   sender=sender, limits=limits, confirm=campaign)
+    _mail_execute(action)
+
+
+@app.command('automation-convert')
+def automation_convert(campaign: str = typer.Argument(..., help='Automatic campaign name.'),
+                       operator: str = typer.Option(..., help='Your name (recorded with each conversion).'),
+                       execute: bool = typer.Option(False, '--execute', help='Apply; without it only previews.'),
+                       database: Path | None = None):
+    """Preview (default) or apply the move of a campaign's contacts to its policy's preparation mode: contacts waiting
+    at a step of the other mode, and contacts skipped or failed only because of a step that mode does not have.
+    Sent, uncertain, replied, opted-out, suppressed and otherwise blocked contacts are never changed; unsent
+    authorizations of converted contacts are revoked; both databases are backed up first. The campaign must not be
+    running and stays paused or stopped. Never sends and never changes campaign membership."""
+    from app import automation, mailer
+    ledger = _ledger(database)
+
+    def action():
+        store = automation.Store(mailer._root_of(ledger))
+        result = automation.convert(store, ledger, campaign, operator, Settings.load().active_countries,
+                                    execute=execute)
+        # Long lists stay readable: every group with each contact's reason.
+        return result
     _mail_execute(action)
 
 

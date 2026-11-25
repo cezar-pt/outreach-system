@@ -498,7 +498,7 @@ export default function Drafts() {
           </div>
           <Note>
             Approval binds the exact text, images and signature of each selected message for a limited time. Editing the
-            copy, the contact or its contact record invalidates it. See also the <Link to="/campaigns">campaign queues</Link>.
+            copy, the contact or its contact record invalidates it. See also <Link to="/advanced/campaigns">manual sending</Link>.
           </Note>
         </Page>
       )}

@@ -78,7 +78,7 @@ function Runtime({ status, onChange }) {
       </div>
       {s.verified_at && <div className="text-xs text-gray-500">Last check {when(s.verified_at)}</div>}
       {!s.verified && s.image_present && <Button size="sm" variant="outline" disabled={!!job} onClick={check}>Check capture runtime</Button>}
-      {!s.image_present && <p className="text-xs text-gray-500">See <Link to="/setup">Setup</Link> for installing Docker and building the capture image.</p>}
+      {!s.image_present && <p className="text-xs text-gray-500">See <Link to="/settings/setup">Setup</Link> for installing Docker and building the capture image.</p>}
       <ErrorBox error={error} />
       {job && <JobProgress id={job} onDone={() => { setJob(null); onChange(); }} />}
     </div>

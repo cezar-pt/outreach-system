@@ -1,191 +1,186 @@
-import { useEffect, useState } from 'react';
+// Settings: the small control behind the three everyday sections. Your name, the Gmail connection (with the direct
+// fix when it needs reconnecting), whether sending is unlocked or paused, the mailbox pacing, recent problems with
+// what to do, and the optional advanced tools. Opening it makes no Gmail, Docker or AI request.
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api } from '../api';
-import { ErrorBox, KeyValues, Note, Page, Resource, useResource, when } from '../components/common';
+import { api, requestKey } from '../api';
+import { useConfirm, useNotify, useSession } from '../context';
+import { Dot, ErrorBox, JobProgress, Note, Page, Resource, plainMessage, useResource, when } from '../components/common';
 import { Button } from '../components/ui/Button';
 import { Card, CardTitle } from '../components/ui/Card';
 import { Field, Input } from '../components/ui/Field';
-import { useConfirm, useNotify, useSession } from '../context';
 
-const FIELDS = [
-  ['business_name', 'Business name'],
-  ['website', 'Website'],
-  ['sender_name', 'Sender name (signs emails)'],
-  ['sender_email', 'Sender email'],
-  ['phone', 'Phone (may be empty)'],
-  ['sign_off', 'Sign-off'],
+const ADVANCED = [
+  ['/settings/setup', 'Full setup check', 'Every prerequisite of this computer with what to fix (Python, ledger, Gmail sign-in files, capture, renderer, AI).'],
+  ['/settings/jobs', 'Background tasks', 'Every preparation, send and mailbox task with its log (troubleshooting).'],
+  ['/inbox', 'Mailbox events', 'Replies, opt-outs and bounces the background reading found; review a held recipient.'],
+  ['/ai-concepts', 'Proposal mockups (AI)', 'Optional AI-assisted proposals of software or website concepts (briefs and mockups); not used by email campaigns.'],
+  ['/concepts', 'Concepts & mockups', 'Software and website concept pictures from a fixed package catalogue, for editorial emails.'],
+  ['/drafts', 'Manual emails', 'Hand-written editorial drafts and review batches.'],
+  ['/evidence', 'Website evidence', 'Website captures used by the AI-assisted mode.'],
+  ['/advanced/campaigns', 'Manual sending', 'Dry runs and explicit send runs per campaign (the older manual workflow).'],
+  ['/outbox', 'Outbox', 'Every stored message and its state.'],
 ];
-const EXTRA = [
-  ['subject_template', 'Subject template', 'Used by generated concepts; may contain {business_name} only.'],
-  ['signature_text', 'Signature banner alt text', 'Read aloud and shown when images are blocked.'],
-  ['positioning', 'Positioning (AI proposals)', 'Completes "We are <business name>, …" in AI briefs, designs and email drafts; no final full stop.'],
-  ['email_language', 'Language of AI-written emails', 'A language name, for example English or German.'],
-];
-const BRAND = [['text', 'Text'], ['accent', 'Accent'], ['card', 'Cards'], ['panel', 'Panel'], ['canvas', 'Background'], ['muted', 'Captions']];
 
-function Identity({ config, onSaved }) {
-  const notify = useNotify();
-  const confirm = useConfirm();
+function Name({ current }) {
   const { refresh } = useSession();
-  const [editing, setEditing] = useState(false);
-  const [values, setValues] = useState({});
+  const notify = useNotify();
+  const [name, setName] = useState(current || '');
   const [error, setError] = useState(null);
-  useEffect(() => {
-    setValues({ ...Object.fromEntries([...FIELDS, ...EXTRA].map(([k]) => [k, config.identity[k] ?? ''])),
-      brand: { ...(config.identity.brand || {}) } });
-  }, [config]);
   const save = async () => {
-    const ok = await confirm({
-      title: 'Save the business identity?',
-      message: 'Newly rendered messages use the new values. Messages already approved are re-verified before sending and may need a new review. The previous file is kept in output/dashboard/config-history/.',
-      confirmLabel: 'Save',
-    });
-    if (!ok) return;
     setError(null);
-    const put = (acknowledge) => api.put('/config/business', { expected_sha256: config.business_config.sha256, values,
-      ...(acknowledge ? { acknowledge_reapproval: true } : {}) });
     try {
-      try {
-        await put(false);
-      } catch (err) {
-        // Approved, unsent messages embed today's wording: confirm that they will need a new preview and approval.
-        if (err.status !== 409 || !/approved message/.test(err.message)) throw err;
-        const again = await confirm({ title: 'Approved messages will need re-approval', message: err.message, confirmLabel: 'Save anyway' });
-        if (!again) return;
-        await put(true);
-      }
-      notify({ message: 'Business identity saved.' });
-      setEditing(false);
-      refresh();
-      onSaved();
-    } catch (err) {
-      setError(err);
-    }
+      await api.put('/config/dashboard', { operator: name.trim() });
+      await refresh();
+      notify({ message: 'Name saved.' });
+    } catch (err) { setError(err); }
   };
   return (
     <Card>
-      <CardTitle aside={!editing && <Button variant="outline" size="sm" onClick={() => setEditing(true)}>Edit</Button>}>
-        Business identity
-      </CardTitle>
-      {!editing ? (
-        <KeyValues rows={[...FIELDS.map(([k, label]) => [label, config.identity[k] || '—']),
-          ['Signature alt text', config.identity.signature_text], ['Subject template', config.identity.subject_template],
-          ['Positioning (AI proposals)', config.identity.positioning], ['AI email language', config.identity.email_language],
-          ['Brand colours', <span key="b" className="flex flex-wrap gap-1">{Object.entries(config.identity.brand || {}).map(([k, v]) => (
-            <span key={k} title={`${k} ${v}`} className="inline-block h-4 w-4 rounded border border-gray-300" style={{ background: v }} />))}</span>],
-          ['File', config.business_config.path]]} />
-      ) : (
-        <div className="space-y-3">
-          <div className="grid gap-3 md:grid-cols-2">
-            {FIELDS.map(([k, label]) => (
-              <Field key={k} label={label} help={k === 'sender_email' ? 'Bound to the mailer ledger; it cannot be changed here.' : undefined}>
-                <Input value={values[k] ?? ''} disabled={k === 'sender_email'} onChange={(e) => setValues({ ...values, [k]: e.target.value })} />
-              </Field>
-            ))}
-            {EXTRA.map(([k, label, help]) => (
-              <Field key={k} label={label} help={help} className="md:col-span-2">
-                <Input value={values[k] ?? ''} onChange={(e) => setValues({ ...values, [k]: e.target.value })} />
-              </Field>
-            ))}
-          </div>
-          <Field label="Brand colours of generated concept pictures">
-            <div className="flex flex-wrap gap-3">
-              {BRAND.map(([k, label]) => (
-                <label key={k} className="flex items-center gap-1 text-xs">
-                  <input type="color" value={values.brand?.[k] || '#000000'}
-                    onChange={(e) => setValues({ ...values, brand: { ...values.brand, [k]: e.target.value } })} />
-                  {label}
-                </label>
-              ))}
-            </div>
-          </Field>
-          <ErrorBox error={error} />
-          <div className="flex gap-2">
-            <Button onClick={save}>Save</Button>
-            <Button variant="outline" onClick={() => { setEditing(false); setError(null); }}>Cancel</Button>
-          </div>
-        </div>
-      )}
+      <CardTitle>Your name</CardTitle>
+      <p className="mb-2 text-sm text-gray-600">Recorded with campaign actions (create, start, pause, email and signature changes, deletion).</p>
+      <div className="flex flex-wrap gap-2">
+        <Input className="w-64" value={name} maxLength={120} onChange={(e) => setName(e.target.value)} />
+        <Button variant="outline" disabled={name.trim().length < 2 || name.trim() === current} onClick={save}>Save</Button>
+      </div>
+      <ErrorBox error={error} className="mt-2" />
     </Card>
   );
 }
 
-function DashboardSettings({ config, onSaved }) {
-  const notify = useNotify();
-  const [operator, setOperator] = useState(config.dashboard.operator || '');
+function Gmail({ gmail, onChanged }) {
+  const confirm = useConfirm();
+  const [job, setJob] = useState(null);
   const [error, setError] = useState(null);
-  const save = async (body) => {
+  const access = gmail.access || {};
+  const persistent = access.persistent;
+  const connect = async () => {
+    const ok = await confirm({ title: 'Connect Gmail?', message: 'Your browser opens Google’s consent page. Choose the sending account and allow reading and sending, within five minutes. Nothing is read or sent now.', confirmLabel: 'Open Google sign-in' });
+    if (!ok) return;
+    setError(null);
+    try { setJob((await api.post('/setup/signin', { confirm: true, offline: true, idempotency_key: requestKey() })).id); } catch (err) { setError(err); }
+  };
+  const disconnect = async () => {
+    const ok = await confirm({ title: 'Disconnect Gmail?', message: 'The stored access is removed from this computer. Sending and reply reading stop until you connect again.', confirmLabel: 'Disconnect', destructive: true });
+    if (!ok) return;
+    try { await api.post('/gmail/access/disconnect', { confirm: true }); onChanged(); } catch (err) { setError(err); }
+  };
+  const state = gmail.ready && (!persistent || access.state === 'ok') ? 'ok' : access.state === 'retrying' ? 'attention' : 'blocked';
+  const text = persistent
+    ? access.state === 'reconnect_required' ? `Reconnect required: ${access.reason || 'the access is no longer valid'}.`
+      : access.state === 'retrying' ? `Connected as ${access.account}; renewing (${access.reason}).`
+        : `Connected as ${access.account}; renewed automatically.`
+    : gmail.ready ? 'Signed in for about an hour only; connect lasting access for unattended campaigns.' : (gmail.reason || 'Not connected.');
+  return (
+    <Card data-testid="gmail-connection">
+      <CardTitle aside={<Dot state={state} />}>Gmail connection</CardTitle>
+      <p className="text-sm text-gray-700">{text}</p>
+      <p className="mt-1 text-xs text-gray-500">Replies, opt-outs and bounces are read in the background; you answer conversations in Gmail itself.</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {(!persistent || access.state === 'reconnect_required') && access.store_available !== false && (
+          <Button onClick={connect} disabled={!!job}>{persistent ? 'Reconnect Gmail' : 'Connect Gmail'}</Button>
+        )}
+        {persistent && <Button variant="secondary" onClick={disconnect}>Disconnect</Button>}
+      </div>
+      <ErrorBox error={error} className="mt-2" />
+      {job && <div className="mt-2"><JobProgress id={job} onDone={() => { setJob(null); onChanged(); }} /></div>}
+      {access.store_available === false && <Note tone="warn" className="mt-2">The Windows credential store is not available; see the full setup check.</Note>}
+    </Card>
+  );
+}
+
+function Pacing({ pacing, onChanged }) {
+  const confirm = useConfirm();
+  const [open, setOpen] = useState(false);
+  const [values, setValues] = useState(null);
+  const [reason, setReason] = useState('');
+  const [error, setError] = useState(null);
+  if (!pacing || pacing.error) return <p className="text-sm text-gray-600">{pacing?.error || 'Mailbox pacing unknown.'}</p>;
+  const limits = values || pacing.limits;
+  const labels = { daily_limit: 'Emails per 24 hours (0 = no local cap)', window_limit: 'Emails per pacing window', window_seconds: 'Pacing window (seconds)', poll_max_age_seconds: 'Mailbox reading fresh for (seconds)' };
+  const save = async () => {
+    const ok = await confirm({ title: 'Change the mailbox pacing?', message: 'It applies to every campaign. Unsent emails are authorized again under the new values; nothing is sent by this change, and Gmail’s own limits still apply.', confirmLabel: 'Change' });
+    if (!ok) return;
     setError(null);
     try {
-      await api.put('/config/dashboard', body);
-      notify({ message: 'Dashboard settings saved.' });
-      onSaved();
-    } catch (err) {
-      setError(err);
-    }
+      await api.post('/mailer/pacing', { confirm: true, reason, values: Object.fromEntries(Object.entries(limits).map(([k, v]) => [k, Number(v)])) });
+      setOpen(false); setValues(null); onChanged();
+    } catch (err) { setError(err); }
   };
-  const t = config.dashboard.gmail_token_file;
   return (
-    <Card>
-      <CardTitle>Dashboard settings</CardTitle>
-      <KeyValues rows={[
-        ['Gmail token file', t.configured ? `${t.name} (${t.exists ? (t.state === 'expired' ? 'expired' : 'present') : 'missing'})` : 'not configured'],
-        ['Sending in this session', config.dashboard.sending_unlocked ? 'unlocked (explicit send runs allowed)' : 'locked'],
-        ['Data', config.dashboard.demo ? 'Demo: synthetic records, mocked Gmail' : 'This installation\'s ledger'],
-      ]} />
-      <p className="my-3 text-xs text-gray-500">
-        The token file is used only inside inbox-sync, reconcile and send jobs. Its contents are never read by the browser
-        or shown here. Sign in and choose a token on the <Link to="/setup">Setup</Link> page.
+    <div className="space-y-2 text-sm" data-testid="mailbox-pacing">
+      <p className="text-gray-700">
+        At most {pacing.limits.window_limit} email(s) per {pacing.limits.window_seconds} s
+        {pacing.limits.daily_limit ? ` and ${pacing.limits.daily_limit} per 24 hours` : ', no local daily cap'}; {pacing.sent_last_24h} sent in the last 24 hours.
+        {pacing.backoff_until && pacing.backoff_until * 1000 > Date.now() ? ` Gmail asked to wait until ${when(pacing.backoff_until)}.` : ''}
       </p>
-      <div className="grid gap-3 md:grid-cols-[1fr_auto]">
-        <div className="flex items-end gap-2 md:col-span-2">
-          {t.configured && <Button variant="ghost" onClick={() => save({ token_file: null })}>Stop using the selected token</Button>}
+      <button type="button" className="text-xs text-primary underline" onClick={() => setOpen(!open)}>{open ? 'Close' : 'Change the pacing'}</button>
+      {open && (
+        <div className="space-y-2 rounded-md border border-gray-200 p-3">
+          <div className="grid gap-3 md:grid-cols-2">
+            {Object.keys(labels).map((k) => (
+              <Field key={k} label={labels[k]} help={`${pacing.bounds[k].min}–${pacing.bounds[k].max}`}>
+                <Input type="number" min={pacing.bounds[k].min} max={pacing.bounds[k].max} value={limits[k]} onChange={(e) => setValues({ ...limits, [k]: e.target.value })} />
+              </Field>
+            ))}
+          </div>
+          <Field label="Reason"><Input value={reason} maxLength={1000} onChange={(e) => setReason(e.target.value)} /></Field>
+          <ErrorBox error={error} />
+          <Button size="sm" disabled={!reason.trim()} onClick={save}>Save pacing</Button>
         </div>
-        <Field label="Default operator name">
-          <Input value={operator} onChange={(e) => setOperator(e.target.value)} />
-        </Field>
-        <div className="flex items-end"><Button variant="outline" onClick={() => save({ operator })}>Save</Button></div>
-      </div>
-      <ErrorBox error={error} className="mt-3" />
-    </Card>
+      )}
+    </div>
   );
 }
 
 export default function Settings() {
-  const resource = useResource('/config');
+  const resource = useResource('/settings/overview');
   return (
-    <Resource resource={resource} what="Loading configuration">
-      {(config) => (
-        <Page title="Settings" subtitle="Configured identity, sender files and ledger limits. Credentials are never shown.">
-          {!config.brand.configured && <Note tone="warn">The business identity is not configured; see SETUP_AND_USAGE.md, Step 2.</Note>}
+    <Page title="Settings">
+      <Resource resource={resource} what="Loading settings">
+        {(data) => (
           <div className="grid gap-6 xl:grid-cols-2">
-            <Identity config={config} onSaved={resource.reload} />
-            <DashboardSettings config={config} onSaved={resource.reload} />
+            <Gmail gmail={data.gmail} onChanged={resource.reload} />
             <Card>
-              <CardTitle aside={<Link to="/senders" className="text-sm">Manage senders</Link>}>Sender configurations</CardTitle>
-              {!config.senders.length && <p className="text-sm text-gray-500">No sender file in output/mailer-inputs/.</p>}
-              {config.senders.map((s) => (
-                <div key={s.name} className="mb-4 border-b border-gray-100 pb-3 last:border-0">
-                  <div className="mb-1 font-medium">{s.name} {s.valid ? '' : <span className="text-red-600">(invalid: {s.issues.join(', ')})</span>}</div>
-                  <KeyValues rows={[['From', s.from_email], ['Reply-To', s.reply_to || '—'], ['Postal address', s.postal_address],
-                    ['Opt-out text', s.opt_out_text], ['Images', s.image_mode],
-                    ['Signature banner', s.signature ? `${s.signature.path} (${s.signature.width}×${s.signature.height})` : 'none']]} />
-                </div>
-              ))}
+              <CardTitle>Sending</CardTitle>
+              <ul className="mb-3 space-y-1 text-sm">
+                <li className="flex items-start gap-2"><Dot state={data.sending_unlocked ? 'ok' : 'blocked'} />
+                  {data.sending_unlocked ? 'Sending is unlocked in this dashboard session.' : 'Sending is locked in this session: restart the dashboard with sending enabled (launcher Stop, then Start). Preparation still runs.'}</li>
+                <li className="flex items-start gap-2"><Dot state={data.mailer.paused ? 'attention' : 'ok'} />
+                  <span>{data.mailer.paused ? 'Sending is paused for the mailbox; Resume sending on a campaign page continues it.' : 'The mailbox is not paused.'}
+                    {(data.mailer.blockers || []).length > 0 && <ul className="list-disc pl-5 text-xs text-gray-600">{data.mailer.blockers.map((b) => <li key={b}>{plainMessage(b)}</li>)}</ul>}</span></li>
+                <li className="flex items-start gap-2"><Dot state={data.scheduler.running ? 'ok' : 'blocked'} />
+                  {data.scheduler.running ? 'Campaigns are prepared and sent in the background while the dashboard runs.' : plainMessage(data.scheduler.reason)}</li>
+              </ul>
+              <Pacing pacing={data.pacing} onChanged={resource.reload} />
             </Card>
+            <Name current={data.operator} />
             <Card>
-              <CardTitle>Mailer ledger</CardTitle>
-              <KeyValues rows={[
-                ['Database', config.ledger?.database], ['Created', when(config.ledger?.created_at)],
-                ['Predecessor context', config.ledger?.predecessor || 'none'], ['Inherited stops', config.ledger?.inherited_stops],
-                ['Daily limit', config.limits.daily_limit], ['Per window', `${config.limits.window_limit} per ${config.limits.window_seconds} s`],
-                ['Mailbox freshness', `${config.limits.poll_max_age_seconds} s`],
-              ]} />
-              <p className="mt-3 text-xs text-gray-500">Limits are fixed when the ledger is created; changing them means a new ledger.</p>
+              <CardTitle aside={<Link to="/settings/jobs" className="text-sm">All background tasks</Link>}>Recent problems</CardTitle>
+              {data.problems.length === 0 ? <p className="text-sm text-gray-500">None.</p> : (
+                <ul className="space-y-2 text-sm">
+                  {data.problems.map((p) => (
+                    <li key={p.id}>
+                      <Link to={`/jobs/${p.id}`}>{p.kind.replaceAll('_', ' ')}</Link> <span className="text-xs text-gray-500">{p.state} {when(p.finished_at)}</span>
+                      {p.error && <div className="text-xs text-red-700">{plainMessage(p.error)}</div>}
+                      {p.recovery && <div className="text-xs text-gray-600">What to do: {p.recovery}</div>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+            <Card className="xl:col-span-2">
+              <CardTitle>Advanced tools</CardTitle>
+              <p className="mb-3 text-sm text-gray-600">Not needed for email campaigns. Each opens only when you choose it.</p>
+              <ul className="grid gap-2 md:grid-cols-2">
+                {ADVANCED.map(([to, label, text]) => (
+                  <li key={to} className="text-sm"><Link to={to} className="font-medium">{label}</Link><div className="text-xs text-gray-500">{text}</div></li>
+                ))}
+              </ul>
             </Card>
           </div>
-        </Page>
-      )}
-    </Resource>
+        )}
+      </Resource>
+    </Page>
   );
 }

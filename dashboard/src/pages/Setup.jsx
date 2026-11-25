@@ -164,13 +164,13 @@ export default function Setup() {
               <Item key={item.key} item={item}>
                 {item.key === 'gmail' && <><Tokens setup={setup} onChange={resource.reload} /><SignIn available={setup.signin_available} onDone={resource.reload} /><ExistingFiles oauth={setup.oauth} onDone={resource.reload} /></>}
                 {item.key === 'capture' && <CaptureCheck onDone={resource.reload} />}
-                {item.key === 'sender' && <p className="mt-3 text-sm"><Link to="/senders">Open sender configurations</Link></p>}
-                {item.key === 'identity' && <p className="mt-3 text-sm"><Link to="/settings">Open settings</Link></p>}
+                {item.key === 'sender' && <p className="mt-3 text-sm"><Link to="/signature">Open the signature</Link></p>}
+                {item.key === 'identity' && <p className="mt-3 text-sm"><Link to="/signature">Open the signature</Link></p>}
               </Item>
             ))}
           </div>
           <Note>
-            Failed or interrupted work is listed on the <Link to="/jobs">Jobs</Link> page with what to do next. A send run
+            Failed or interrupted work is listed under <Link to="/settings/jobs">Background tasks</Link> with what to do next. A send run
             with an uncertain outcome is never retried automatically; reconcile it from the campaign page.
           </Note>
         </Page>

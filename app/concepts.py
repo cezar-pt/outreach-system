@@ -25,6 +25,10 @@ RENDER_TEMPLATE = "enquiry-v2"
 # Copy for a recipient who requested one test message: cites that request,
 # makes no company claims and is accepted only through editorial import.
 REQUESTED_TEMPLATE = "requested-test-v1"
+# Template email-only campaigns (app/email_templates.py): the copy comes from the campaign's activated template,
+# personalized only from stored contact-record fields. The spec names the exact template version and the input
+# snapshot; resolve_sources checks that snapshot against the current contact record. No website, brief or mockup.
+CAMPAIGN_TEMPLATE = "campaign-template-v1"
 DEFAULT_CONFIG = {
     "version": 1, "config_id": "preview-baseline-v1",
     "subject": {"variant_id": "growth-opportunities-v1", "template": "Growth Opportunities for {business_name}"},
@@ -74,13 +78,36 @@ def _uuid(value):
         raise ValueError("Expected a canonical UUID.")
 
 
+def validate_personalization(value):
+    """The template reference and input snapshot of a campaign-template spec (CAMPAIGN_TEMPLATE)."""
+    from app import personalization
+    _object(value, "campaign template_version template_sha256 variant inputs inputs_sha256")
+    _text(value["campaign"], 255)
+    if type(value["template_version"]) is not int or value["template_version"] < 1:
+        raise ValueError("Expected a positive campaign template version.")
+    for key in ("template_sha256", "inputs_sha256"):
+        if not isinstance(value[key], str) or len(value[key]) != 64 or any(c not in "0123456789abcdef" for c in value[key]):
+            raise ValueError("Expected an exact SHA-256 value.")
+    _text(value["variant"], 60)
+    inputs = value["inputs"]
+    if not isinstance(inputs, dict) or not set(inputs) <= set(personalization.INPUTS):
+        raise ValueError("Template inputs name unsupported contact fields.")
+    for item in inputs.values():
+        if not isinstance(item, str) or len(item) > 400 or any(ord(c) < 32 or ord(c) == 127 for c in item):
+            raise ValueError("Template inputs must be single lines of at most 400 characters.")
+    from app.email_templates import inputs_sha256
+    if inputs_sha256(inputs) != value["inputs_sha256"]:
+        raise ValueError("Template input snapshot does not match its hash.")
+
+
 def validate_spec(spec):
     requested = isinstance(spec, dict) and spec.get("template") == REQUESTED_TEMPLATE
+    templated = isinstance(spec, dict) and spec.get("template") == CAMPAIGN_TEMPLATE
     extended = isinstance(spec, dict) and type(spec.get("version")) is int and spec["version"] == 2
     _object(spec, "version template lead_id lead_revision source_review " +
-            ("request" if requested else "proposal" + (" visual" if extended else "")))
+            ("request" if requested else "personalization" if templated else "proposal" + (" visual" if extended else "")))
     if (type(spec["version"]) is not int or not isinstance(spec["template"], str) or (spec["version"], spec["template"]) not in
-            {(1, TEMPLATE), (2, RENDER_TEMPLATE), (3, REQUESTED_TEMPLATE)}):
+            {(1, TEMPLATE), (2, RENDER_TEMPLATE), (3, REQUESTED_TEMPLATE), (4, CAMPAIGN_TEMPLATE)}):
         raise ValueError("Unsupported concept schema or template version.")
     _uuid(spec["lead_id"])
     if type(spec["lead_revision"]) is not int or spec["lead_revision"] < 1:
@@ -95,6 +122,9 @@ def validate_spec(spec):
     if requested:
         _object(spec["request"], "statement")
         _text(spec["request"]["statement"], 2000)
+        return
+    if templated:
+        validate_personalization(spec["personalization"])
         return
     proposal = spec["proposal"]
     _object(proposal, "title rationale categories")
@@ -215,6 +245,15 @@ def resolve_sources(engine, spec, root=ROOT, connection=None):
                 raise ValueError("Requested-test copy cannot replace a researched prospect's evidence.")
             return ({"id": lead["id"], "revision": lead["revision"], "company": lead["company"]},
                     [{"kind": "recipient_request", "statement": spec["request"]["statement"]}])
+        if spec["template"] == CAMPAIGN_TEMPLATE:
+            # Only stored contact-record fields (and curated import columns); never a website visit or research.
+            from app import personalization
+            inputs = spec["personalization"]["inputs"]
+            facts = personalization.facts(conn, lead)
+            if any(facts["values"].get(key, "") != value for key, value in inputs.items()):
+                raise ValueError("Template inputs no longer match the stored contact record; prepare the email again.")
+            return ({"id": lead["id"], "revision": lead["revision"], "company": lead["company"]},
+                    [personalization.source_entry(inputs, facts)])
         sources = []
         from app import lead_facts
         record = lead_facts.record_id(lead)

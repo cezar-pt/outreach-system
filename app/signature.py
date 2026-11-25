@@ -26,7 +26,20 @@ def contact_text():
 
 
 def ending():
+    """The closing and plain-text contacts every NEW message ends with (identity.contact_text)."""
     return closing() + contact_text() + '\n'
+
+
+def endings():
+    """Every closing-and-contacts block a STORED message may end with: the current one first, then the block of the
+    other phone setting (identity.contact_variants). Verification of stored records accepts each; readiness and new
+    drafts require ending() exactly, so an unsent draft with an outdated contact block is never sent."""
+    return tuple(closing() + text + '\n' for text in identity.load().contact_variants)
+
+
+def _ending_in(body):
+    """The stored ending this body carries (current first), or None."""
+    return next((e for e in endings() if e in body), None)
 
 
 def validate_config(config):
@@ -64,14 +77,15 @@ def checked_signature(message):
     asset = message['signature']
     if (type(message.get('signature_version')) is not int or message['signature_version'] != VERSION
             or not isinstance(asset, dict) or asset.get('filename') != 'signature.png'
-            or asset.get('alt') != identity.load().alt):
+            or asset.get('alt') not in identity.load().alt_variants):
         raise ValueError('Invalid signature snapshot or presentation version.')
     return _checked_png(asset)
 
 
 def with_contacts(body):
-    """Add readable plain-text contacts once; never substitute them for a legal footer."""
-    if body.endswith(ending()):
+    """Add readable plain-text contacts once; never substitute them for a legal footer. A body that already ends
+    with a stored contact block is kept as it is (readiness decides whether that block is still current)."""
+    if any(body.endswith(e) for e in endings()):
         return body
     if not body.endswith(closing()):
         raise ValueError('Signature requires the exact configured closing (sign-off and sender name).')
@@ -81,7 +95,7 @@ def with_contacts(body):
 def signed_layout(body):
     """Copy that ends with the configured closing and plain-text contacts (editorial copy) uses signed_html,
     with or without banner artwork."""
-    return ending() in body
+    return _ending_in(body) is not None
 
 
 def signed_html(body, assets, signature, intro=None, banner_style=BANNER_STYLE, canvas=None, labels=None):
@@ -92,7 +106,10 @@ def signed_html(body, assets, signature, intro=None, banner_style=BANNER_STYLE, 
     """
     from app.visual_email import CANVAS, PAIR_LABELS, _frame, _pictures, addressed_sections
     me = identity.load()
-    copy, marker, footer = body.partition(ending())
+    # The contact block the body itself carries (a stored record keeps the block it was made with).
+    found = _ending_in(body) or ending()
+    contacts = found[len(closing()):-1]
+    copy, marker, footer = body.partition(found)
     if not marker or not copy.strip():
         raise ValueError('Signed message requires the closing and plain-text contacts.')
     if footer.strip():
@@ -105,7 +122,7 @@ def signed_html(body, assets, signature, intro=None, banner_style=BANNER_STYLE, 
         footer_html = ''
     sign_off = sign_off.replace('margin:0 0 18px', 'margin:0 0 4px')
     if signature is None:
-        banner = ('<p style="margin:0 0 18px">' + html.escape(me.contact_text).replace('\n', '<br>')
+        banner = ('<p style="margin:0 0 18px">' + html.escape(contacts).replace('\n', '<br>')
                   + f'<br><a href="{html.escape(me.website, quote=True)}">{html.escape(me.website)}</a></p>')
     else:
         banner = (f'<a href="{html.escape(me.website, quote=True)}" style="display:block;margin:0 0 18px;text-decoration:none">'

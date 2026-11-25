@@ -1,29 +1,17 @@
 // The brand accent is configurable, so on the dark sidebar it marks (badge, active bar) but never colors text.
 // App shell adapted from Quickly frontend/src/components/Layout.jsx and components/ui/Sidebar.jsx
 // (MIT, see THIRD_PARTY_NOTICES.md): fixed dark sidebar, collapsible, content column beside it.
+// Three everyday sections; connection, troubleshooting and the optional advanced tools sit behind the small
+// Settings control at the bottom, so no page outside the one shown is mounted (or polls the server).
 import { useState } from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { NavLink } from 'react-router-dom';
 import { useSession } from '../context';
-import {
-  AutoIcon, CampaignIcon, ConceptIcon, DesignIcon, DraftIcon, EvidenceIcon, FoldIcon, InboxIcon, JobsIcon, LeadsIcon, OutboxIcon, OverviewIcon,
-  SenderIcon, SettingsIcon, SetupIcon, SignOutIcon,
-} from './icons';
+import { CampaignIcon, FoldIcon, SettingsIcon, SignatureIcon, SignOutIcon, UploadIcon } from './icons';
 
 const links = [
-  { to: '/', label: 'Overview', icon: OverviewIcon, end: true },
+  { to: '/uploads', label: 'CSV uploads', icon: UploadIcon },
   { to: '/campaigns', label: 'Campaigns', icon: CampaignIcon },
-  { to: '/automation', label: 'Automatic campaigns', icon: AutoIcon },
-  { to: '/outbox', label: 'Outbox', icon: OutboxIcon },
-  { to: '/leads', label: 'Contacts', icon: LeadsIcon },
-  { to: '/evidence', label: 'Evidence', icon: EvidenceIcon },
-  { to: '/ai-concepts', label: 'Proposal mockups', icon: DesignIcon },
-  { to: '/concepts', label: 'Concepts & mockups', icon: ConceptIcon },
-  { to: '/drafts', label: 'Emails', icon: DraftIcon },
-  { to: '/inbox', label: 'Inbox', icon: InboxIcon },
-  { to: '/jobs', label: 'Jobs', icon: JobsIcon },
-  { to: '/senders', label: 'Senders', icon: SenderIcon },
-  { to: '/setup', label: 'Setup', icon: SetupIcon },
-  { to: '/settings', label: 'Settings', icon: SettingsIcon },
+  { to: '/signature', label: 'Signature', icon: SignatureIcon },
 ];
 
 function initials(name) {
@@ -35,22 +23,21 @@ function initials(name) {
     .join('');
 }
 
-function NavItem({ to, label, icon: Icon, end, collapsed }) {
-  const location = useLocation();
+function NavItem({ to, label, icon: Icon, collapsed, small }) {
   return (
     <div className="group relative">
       <NavLink
         to={to}
-        end={end}
         className={({ isActive }) =>
-          'flex items-center whitespace-nowrap rounded px-2 py-2 no-underline transition-colors hover:no-underline ' +
-          (isActive || (to === '/campaigns' && location.pathname.startsWith('/campaigns'))
+          'flex items-center whitespace-nowrap rounded px-2 no-underline transition-colors hover:no-underline ' +
+          (small ? 'py-1.5 text-sm ' : 'py-2 ') +
+          (isActive
             ? 'bg-gray-700 font-semibold text-white shadow-[inset_3px_0_0_rgb(var(--primary))]'
             : 'text-gray-300 hover:bg-gray-700/50')
         }
       >
         <span className="flex-shrink-0">
-          <Icon />
+          <Icon size={small ? 18 : 20} />
         </span>
         {!collapsed && <span className="ml-2">{label}</span>}
       </NavLink>
@@ -98,24 +85,25 @@ export default function Layout({ children }) {
             <span className="truncate text-base font-extrabold text-white">{brand?.name || 'Outreach'}</span>
           )}
         </div>
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1" data-testid="main-nav">
           {links.map((link) => (
             <NavItem key={link.to} {...link} collapsed={collapsed} />
           ))}
         </div>
-        <div className="mt-auto flex flex-col gap-2">
-          {!collapsed && (
-            <div className="rounded bg-gray-900/60 px-2 py-1.5 text-[11px] leading-snug text-gray-400">
-              Sending {session?.sending_unlocked ? 'unlocked for this session' : 'locked'}
+        <div className="mt-auto flex flex-col gap-1">
+          {!collapsed && (session?.demo || !session?.sending_unlocked) && (
+            <div className="mb-1 rounded bg-gray-900/60 px-2 py-1.5 text-[11px] leading-snug text-gray-400">
+              {!session?.sending_unlocked && <div>Sending locked in this session</div>}
               {session?.demo && <div className="font-semibold text-amber-300">{typeof session.demo === 'string' ? 'Demo workspace' : 'Demo: synthetic data, mocked Gmail'}</div>}
             </div>
           )}
+          <NavItem to="/settings" label="Settings" icon={SettingsIcon} collapsed={collapsed} small />
           <button
             type="button"
             onClick={signOut}
-            className="flex items-center rounded px-2 py-2 text-gray-300 transition-colors hover:bg-gray-700/50"
+            className="flex items-center rounded px-2 py-1.5 text-sm text-gray-300 transition-colors hover:bg-gray-700/50"
           >
-            <SignOutIcon />
+            <SignOutIcon size={18} />
             {!collapsed && <span className="ml-2">Sign out</span>}
           </button>
           <div className="mr-1 flex justify-end">

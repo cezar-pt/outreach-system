@@ -133,7 +133,9 @@ def import_draft(engine, draft, root=ROOT, previous=None):
     renderers = (("importer", __file__), ("signature", sig.__file__), ("html", visual_email.__file__))
     manifest = c._base_manifest(spec, config, previous)
     manifest.update(template=template, lead=lead, state="pending_review", generation_state="complete",
-        review_state="pending", authorship="Imported editorial copy" + (" and curated mockups" if mockups else "")
+        review_state="pending", authorship=("Campaign template text rendered from stored contact-record fields"
+                                            if spec["template"] == c.CAMPAIGN_TEMPLATE else "Imported editorial copy")
+                                           + (" and curated mockups" if mockups else "")
                                            + "; existing signature renderer; no model API calls",
         renderer_sha256=c._hash(c._json({name: hashlib.sha256(Path(path).read_bytes()).hexdigest()
                                        for name, path in renderers + ((("raster", raster.__file__),) if mockups else ())})),
@@ -176,7 +178,9 @@ def import_draft(engine, draft, root=ROOT, previous=None):
         "email-preview.json": c._json(email), "email-preview.html": preview,
         "email-preview.txt": f'From: {email["from"]}\nSubject: {email["subject"]}\n\n{email["body_text"]}',
         "review.html": review, "content.json": c._json({"observed_facts": sources,
-            **({"recipient_request": spec["request"]} if spec["template"] == c.REQUESTED_TEMPLATE else {"proposal": spec["proposal"]}),
+            **({"recipient_request": spec["request"]} if spec["template"] == c.REQUESTED_TEMPLATE else
+               {"template_personalization": spec["personalization"]} if spec["template"] == c.CAMPAIGN_TEMPLATE else
+               {"proposal": spec["proposal"]}),
             "visuals": ({"files": [view + ".svg" for view in views], **manifest["mockups"],
                          "example_data": "fictional demo data; not observed company operations"}
                         if mockups else "none; editorial copy only"), "copy_policy": "Human review must confirm no prices, accurate claims and one relevant CTA."}),

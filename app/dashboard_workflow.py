@@ -206,7 +206,7 @@ def setup_status(ledger, root, dashboard_settings, *, probe_capture=True, oauth=
                                                              else ' (not a virtual environment)'), env + notes))
     try:
         record = mailer.manifest(ledger)
-        state = mailer.status(ledger)
+        state = mailer.mailbox_status(ledger)  # mailbox-wide state only; no message is verified for this page
         coverage = state['mailbox'].get('coverage')
         items.append(_item('ledger', 'Mailer ledger', 'ok',
                            f"{_relative(ledger, root)} · created {time.strftime('%Y-%m-%d', time.gmtime(record['created_at']))}",

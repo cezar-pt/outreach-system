@@ -17,7 +17,10 @@ start with [SETUP_AND_USAGE.md](../SETUP_AND_USAGE.md).
   (`app/identity.py`). Nothing falls back to a built-in identity. Optional fields
   (`subject_template`, `signature_text`, `brand`) affect only new generated previews and
   new signatures; leaving them out reproduces the defaults exactly. `positioning` and
-  `email_language` shape only the AI prompts (`ai_mockups._context`, the email format and its
+  `email_language` shape only the AI prompts (a new installation must set `positioning` before AI generation:
+  `identity.positioning_state` is 'missing' without it and no earlier `output/ai-concepts/*/revisions`, and
+  `ai_provider.status` then lists `identity.POSITIONING_NEEDED`; the AI page saves it through `save_business`;
+  `ai_mockups._context`, the email format and its
   greeting check, the brief's evidence labels); without them every prompt is word for word the
   earlier one (`identity.DEFAULT_POSITIONING`, English), so recorded prompt hashes and saved
   briefs and designs stay reusable (`tests/test_business_voice.py`). The sender file
@@ -89,7 +92,9 @@ workflow (contact, evidence, email, pictures, preview, approval, send, replies) 
 views. A contact's email is its newest current package by `created_at` (whole seconds); packages from
 the same second are ordered by `publication_sequence`, a number each new package claims exclusively in
 `output/concept-sequence/`. Package folders are random UUIDs, so same-second packages without that
-number (older packages) and same-second preview batches are reported as ambiguous rather than ordered. Views other than the status summaries open the ledger through the read-only SQLite engine.
+number (older packages) and same-second preview batches are reported as ambiguous rather than ordered. Every view, the
+status summaries included, reads the ledger through a read-only SQLite connection (`mailer.reading_ledger` verifies
+the manifest and configuration first), so a page never takes the write lock a send or mailbox read needs.
 The browser cannot run commands, choose arbitrary files or read token contents; the only helper
 programs are the capture runtime, the raster worker and the fixed Gmail sign-in helper
 (`scripts/gmail_readonly_oauth.py --authorize-mailer` in `.venv-oauth`).
@@ -120,6 +125,16 @@ programs are the capture runtime, the raster worker and the fixed Gmail sign-in 
   model call is in flight, never restarted from the jobs list). See "AI concept generation" below.
 - **Bundle freshness.** `dashboard/dist/build-info.json` records a hash of the dashboard sources;
   the release builder refuses a bundle that does not match them.
+- **Page loads.** Summary pages (the campaign list and pages, Manual sending, Outbox) report each message's *recorded* queue state
+  (`mailer.status(..., verify=False)`: attempts, the current revision pointer, the send authorization and its approval
+  record, expiry and pacing settings, suppressions, holds, mailbox events, earlier contact) without rebuilding the
+  stored message; a campaign's own page, a message's page, the dry-run plan, `mail-status` and every send verify the
+  exact content (`verify=True`, once per message). Identical page reads in flight share one computation
+  (`SharedReads`); the mockup renderer probe runs in a background thread. In the browser one request per resource is
+  open at a time (first load, periodic refresh and reload share it), leaving a page aborts its request and ignores a
+  late answer, a read without an answer in 45 s ends with an explained error and Retry, periodic refreshes pause in a
+  hidden tab, and a page visited earlier shows its previous data with its time while it reloads (display only; no
+  action relies on it).
 
 ## AI concept generation
 
@@ -442,6 +457,14 @@ classification.
   transport (`gmail_transport.retry_after_seconds` → `RESTError.retry_after` → `GmailAPIError.retry_after`), else 60 s
   doubling to an hour; cleared after a successful read or acceptance. HTTP 401/403/429 at submission still pause the
   mailer (unchanged).
+- **Mailbox read failures** (`automation.mailbox`, `plan`): a read refused by the mailer's own checks (`ValueError`,
+  for example the signed-in account is not the sending address) or by Gmail with HTTP 400/401 records
+  `waiting_kind='mailbox'` with the correction (`mailbox_problem`) on every campaign that wanted the read; `plan`
+  then schedules no read or send for it (and no preparation before its first read) until `check_mailbox`
+  (`POST /api/mail-campaigns/<campaign>/check-mailbox`, *Check Gmail again*) or Resume clears it. Other failures
+  use the provider backoff; the first-read key includes the backoff deadline, so a failed first read is followed by
+  a new job (never the deduplicated failed one). After `MAILBOX_ATTENTION_FAILURES` failures in a row the summary
+  shows *Needs attention* while the retries go on. Identity, namespace and uncertain-send handling are unchanged.
 - **Official pictures** (`app/site_images.py`): after `step_evidence`, the chosen evidence pages are read again through
   `capture_net.Broker` (same-site documents, robots.txt and crawl-delay, pinned public DNS, size limits); `<img>`,
   `<picture>`/`srcset` (largest), lazy `data-*` sources and `og:image` (last resort) from the site's host or a listed
@@ -525,7 +548,30 @@ Previous change (2 November 2026, later): unattended operation and contact-list 
 Previous change (2 November 2026): automatic campaigns, visual notes and simpler email pictures. Checks version
 `html-checks-v5`.
 
-- **Automatic campaigns** (`app/automation.py`, dashboard page *Automatic campaigns*, `GET/POST /api/automation`,
+- **Everyday dashboard workflow** (`app/campaign_flow.py`; dashboard sections *CSV uploads*, *Campaigns*,
+  *Signature*, plus a small *Settings* control; `/api/uploads/<id>/preview`, `/api/mail-campaigns...`,
+  `/api/signature`, `/api/settings/overview`). It arranges existing services only: no second contact store,
+  scheduler or mailer. An upload preview reads the CSV with the importer's own column rule and row validation
+  (`importer.read_csv`, `recognize_columns`, `parse_row`) and the existing stop checks without writing anything.
+  Creating a campaign (job `create_campaign`, idempotency key, one campaign per upload) imports the file, registers
+  the campaign and makes exactly that import batch's rows its members (automation store table `campaign_sources`);
+  earlier sends, opt-outs and other stops still apply at the check step and at every send. **Save email** saves a
+  template version and activates it as a new policy version (`automation.save_template` + `save_policy`/`activate`).
+  The list and campaign pages report recorded state only (SQL counts of the automation store, no message
+  verification); recipients load only while their list is open. The signature page edits `config/business.json`
+  through the existing validated save and creates a new sender file for a changed footer or banner; unsent prepared
+  template emails are prepared again (`automation.restage(reason=...)`, `activate(sender=...)`).
+  **Deletion** (`request_deletion` + job `delete_campaign`): a tombstone (`deleted_campaigns`) first, so
+  `Store.campaigns()`, the scheduler, `prepare`, `send_one`, `mailbox` and `start` ignore the campaign; the cleanup
+  waits for the campaign's running jobs, refuses while one of its attempts is `pending`/`unknown`, records its plan
+  and then removes, in one ledger transaction, the campaign's outbox rows WITHOUT any send attempt (with their
+  revisions, heads, materializations, final reviews, authorizations and approvals) and the contact rows nothing else
+  needs (no remaining message, no other campaign, no hold, stop review, mailbox event, recorded decision, geography or
+  owner-test record, capture), then the packages and review batches no remaining record names and the uploaded CSV
+  (paths validated), then the campaign's automation rows. Kept: attempts and the messages they sent (previous-send
+  protection), suppressions, holds, decisions, the campaign registration (the name stays reserved) and a
+  `campaign_deleted` mailer-log entry with counts only. The cleanup is idempotent and resumed by the scheduler.
+- **Automatic campaigns** (`app/automation.py`, shown in the dashboard's *Campaigns* section, `GET/POST /api/automation`,
   `POST /api/automation/<campaign>/start|pause`). A versioned, hash-recorded **campaign automation policy** (campaign,
   sender, font, offer, contacts, limits, who enabled it, statement) is the authorization source. Per contact the
   steps `check → evidence → brief → mockups → select → email → package → raster → batch → authorize` call the
@@ -700,3 +746,44 @@ without `--page` never claims an explicit-page request.
 and mocked Gmail, OAuth and capture services. Browser capture tests run only when
 `OUTREACH_TEST_CAPTURE_BROWSER=1` is set after building the Docker image. PostgreSQL tests
 run only against a disposable database named by `TEST_DATABASE_URL`.
+
+## Preparation modes and template email-only campaigns
+
+- **Modes** (`automation.MODES`, `mode`, `stages_for`): `ai_mockups` (`AI_STAGES`, the chain above; the mode of
+  policies saved before modes existed) and `template_email` (`TEMPLATE_STAGES`: check → template → package → batch →
+  authorize → send). `save_policy` requires AI configuration only for `ai_mockups` and an activated template version
+  (`template_check` renders every unfinished selected contact first) for `template_email`. `activate` (CLI
+  `automation-mode`, `POST /api/automation/<campaign>/activate`) saves a new policy version changing only the mode,
+  template, sender or limits; `restage` re-prepares unsent template messages of an earlier version.
+- **Templates** (`app/email_templates.py`; `Store.templates`, table `templates`, append-only with SHA-256;
+  `save_template`, `preview_template`; CLI `automation-template`; `GET/POST /api/automation/<campaign>/templates`,
+  `POST .../templates/preview`): subject, body and keyword variants with `{{variables}}`, optional segments
+  `[[ ... ]]` and alternatives `[[ a || b ]]`; one-pass substitution, tidy-up and `rendered_problems`; validation
+  refuses HTML, bold, prices, attachment/mockup claims, the sign-off and multi-line subjects. Facts come from
+  `app/personalization.py` (record fields with fixed rules; curated import columns stored in the import snapshot as
+  `personalization`; a structured `State:` line of the notes checked against the US state list).
+- **Steps**: `step_template` renders the activated template (`_active_template` raises a `template` Wait for a
+  missing, changed or invalid template; `NeedsData` skips a contact without an attempt); `_template_package` builds
+  an editorial draft whose spec is `concepts.CAMPAIGN_TEMPLATE` (version 4: template version/hash, variant and the
+  input snapshot, which `concepts.resolve_sources` checks against the current record); `step_batch` renders it
+  without pictures; `step_authorize` calls `_replace_slot` (revoke + `message_review.revise_draft`) when the slot
+  holds an older never-attempted message. `Restage` sends a contact back to the template step when its email belongs
+  to another template version. A reserved example/test address stops at the first check.
+- **Stale work**: `leads.epoch` (additive column); `prepare(..., expect_stage, expect_epoch)` from the job params
+  and `Store.update_lead(expect_epoch=...)` make a job queued or running before a conversion or re-preparation change
+  nothing; `guard_queue` (before every automatic send) revokes the authorization of a ready message that is not the
+  one the automation prepared for a ready contact now (`revoke_authorization`, gmail_delivery decision `revoked`).
+- **Conversion** (`conversion_plan`, `convert`; CLI `automation-convert`; `POST /api/automation/<campaign>/convert`):
+  groups `convert`, `on_path`, `protected` (sent, uncertain, stopped or any send attempt for the address),
+  `blocked` (current checks) and `kept`; execute backs up both databases, revokes unsent authorizations, moves earlier
+  preparation keys to `data.earlier_preparations`, increments the epoch and restarts at `check`.
+- **Readiness** (`readiness(..., mode_name)`): in template mode AI, capture and renderer are reported as not
+  required (`NOT_REQUIRED`); the dashboard shows them per campaign. `refresh_waits` ends a `template` wait once the
+  activated template validates again.
+- **Daily caps**: `0` means no local daily count cap for the policy's `daily_sends` (`send_schedule`) and the
+  mailbox `daily_limit` (`mailer._global` returns `daily_remaining` None, `pacing_state`, the gmail_delivery
+  reservation gate). Window pacing, campaign spacing, Retry-After (now carried from a refused send into the
+  backoff), the pause on 401/403/429 and every stop are unchanged.
+- **Signature contacts**: `identity.show_phone`, `contact_variants`, `alt_variants`; `signature.endings()` and
+  `signed_html` derive the contact block from the stored body, so stored records verify under either setting while
+  `draft_import.validate_draft` and materialization readiness require the current `ending()`.

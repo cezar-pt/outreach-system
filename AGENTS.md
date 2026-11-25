@@ -6,7 +6,10 @@ This is a generic, portable outreach system. Each installation's business identi
 (business name, website, sender name and email, phone, sign-off; optionally the positioning
 and email language the AI prompts use) comes from `config/business.json`; sender footer and
 signature from the sender configuration. Without the optional fields the built-in defaults
-apply word for word (`identity.DEFAULT_POSITIONING`, English); keep them backward compatible.
+apply word for word (`identity.DEFAULT_POSITIONING`, English); keep them backward compatible. A new
+installation without `positioning` cannot run the AI-assisted mode (`identity.positioning_state`
+'missing', `ai_provider.status`); only one with earlier AI concepts keeps the built-in sentence. The
+AI-assisted mode and the concept packages propose software/website concepts; label them so.
 Never hardcode a business, person, sender address, account or machine path in code,
 tests, examples or documentation. Tests use the synthetic identities in
 `tests/synthetic_identity.py`.
@@ -60,7 +63,13 @@ a focused change and run the relevant tests.
   Host, Origin and CSRF checks; sending stays locked unless the process starts with `--enable-sending`,
   starting it never resumes the mailer, and a send with an uncertain outcome is never retried. Rebuild
   `dashboard/dist/` (`npm ci`, `npm run build`) after changing `dashboard/src/`.
-- Automatic campaigns (`app/automation.py`, dashboard page *Automatic campaigns*) chain the existing services under
+- The everyday dashboard has exactly three sections (*CSV uploads*, *Campaigns*, *Signature*) and a small *Settings*
+  control (`app/campaign_flow.py`, `dashboard/src/pages/{Uploads,CampaignList,Campaign,Signature,Settings}.jsx`).
+  A campaign created from an upload contains exactly that upload's rows. Legacy and AI tools stay reachable only from
+  Settings → Advanced tools and are mounted only when opened. Campaign deletion is a tombstone plus an idempotent
+  cleanup that never removes a send attempt or the message it sent, a suppression, hold or recorded decision, and
+  refuses while a send outcome is uncertain; deleted names stay reserved.
+- Automatic campaigns (`app/automation.py`, shown in the dashboard's *Campaigns* section) chain the existing services under
   an explicit, versioned campaign automation policy; that policy is the authorization source and every automated
   decision is recorded under its own actor name, never as a person's review. Every send gate still applies;
   cosmetic visual notes never block, technical problems skip the contact, uncertain sends are reconciled, never
@@ -68,6 +77,19 @@ a focused change and run the relevant tests.
   Temporary AI provider failures (`ai_provider.TRANSIENT_CODES`: 503/overload, unreachable, timeout, rate limit)
   are a persisted workspace-wide cooldown (`Store.ai_state`, bounded backoff with jitter, Retry-After honoured),
   never a contact's attempt or skip; finished captures, briefs and designs are reused when a step runs again.
+- Preparation modes (`automation.MODES`, policy field `mode`): `template_email` prepares each email from the
+  campaign's activated template (`app/email_templates.py`) and stored contact fields only (`app/personalization.py`;
+  documented variables, curated CSV columns `city`/`state`/`opening_line`, never raw research notes) through the same
+  package (`concepts.CAMPAIGN_TEMPLATE` spec), materialization, authorization and mailer; it must never depend on an AI
+  key, budget, cooldown, capture, renderer, brief or mockup. Template problems are a campaign-wide wait (kind
+  `template`), missing contact data a recoverable `needs template data` skip without an attempt. Templates are
+  immutable versions activated by a new policy version (campaign-level approval, no per-email approval); activating a
+  newer version re-prepares unsent messages (authorization revoked, slot revised). Contact rows carry an `epoch`: a
+  conversion (`automation.convert`, CLI `automation-convert`) or re-preparation increments it and stale jobs write
+  nothing. `ai_mockups` stays available unchanged. A daily cap of `0` (policy `daily_sends`, mailbox `daily_limit`)
+  means no local daily count cap; pacing, Gmail limits and every stop still apply.
+- `show_phone` in `config/business.json` (default true) hides the phone in new contact text and alt text; stored
+  records keep verifying with either variant (`identity.contact_variants`), readiness requires the current one.
 - Tier-aware budgets (`ai_provider.money_enforced`): `"tier"` in `config/ai.json` is required (missing or unknown is
   a configuration block, never read as free). Local USD limits (`max_cost_usd_per_run`, `max_cost_usd_per_day`) are
   enforced on tier `"paid"` only; on tier `"free"` paid-price equivalents are recorded as information and never

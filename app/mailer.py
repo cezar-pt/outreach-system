@@ -35,7 +35,8 @@ from app.paths import ROOT, portable, stored_path
 from app.review_lock import local_lock
 
 PURPOSE = 'campaign-mailer'
-LIMITS = {'daily_limit': (1, 500), 'window_limit': (1, 50), 'window_seconds': (60, 86400), 'poll_max_age_seconds': (30, 300)}
+# daily_limit 0 = no local daily count cap (the pacing window, Gmail's own limits and its refusals still apply).
+LIMITS = {'daily_limit': (0, 500), 'window_limit': (1, 50), 'window_seconds': (60, 86400), 'poll_max_age_seconds': (30, 300)}
 CONFIG_KEYS = {'version', 'purpose', 'database', 'artifact_root', 'sender_email', 'mailbox_email', 'evidence_kind', *LIMITS}
 # Shared public mailbox providers: only an exact address can relate an event to such a lead.
 FREEMAIL = frozenset({'gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'msn.com', 'yahoo.com',
@@ -127,28 +128,64 @@ def open_ledger(path=None, root=None):
     return engine, root
 
 
+@contextlib.contextmanager
+def reading_ledger(path=None, root=None):
+    """A verified, READ-ONLY connection for status reads (pages, mail-status, pacing): the same manifest and
+    configuration integrity checks as open_ledger, but on a read-only SQLite connection whose reads take no write lock.
+    open_ledger's connections begin with BEGIN IMMEDIATE (the ledger's write lock) and keep it until they close, so a
+    long status read made the sender, a mailbox read and every other page wait for it. Yields (conn, root)."""
+    from app.concepts import local_readonly_engine
+    from app.gmail_delivery import control
+    path = Path(path or default_database(root or ROOT)).resolve()
+    root = _root_of(path)
+    require(path.is_file() and (path.parent / 'mail.json').is_file(), 'mailer_ledger_missing')
+    manifest(path)
+    engine = local_readonly_engine('sqlite:///' + str(path))
+    try:
+        with engine.connect() as conn:
+            control(conn, root)
+            yield conn, root
+    finally:
+        engine.dispose()
+
+
 def _domains(lead):
     values = {lead['email_key'].rsplit('@', 1)[-1], (lead.get('domain') or '').lower()}
     # The operator's own domain never relates mail to a lead.
     return {d for d in values if d and d not in FREEMAIL and d != identity.load().domain}
 
 
-def _matches(tokens, lead):
-    domains = _domains(lead)
+def _matches(tokens, lead, domains=None):
+    domains = _domains(lead) if domains is None else domains
     return lead['email_key'] in tokens or any(t == d or t.endswith('.' + d) for t in tokens for d in domains)
+
+
+def _related_events(conn):
+    """The saved mail that can relate to a lead, each with its parsed address/domain tokens (read once)."""
+    return [(dict(event), set(json.loads(event['tokens_json'])))
+            for event in conn.execute(select(s.mailer_events).where(s.mailer_events.c.kind.in_(RELATED_KINDS))).mappings()]
+
+
+def _unreviewed_matches(events, lead, reviewed):
+    domains = _domains(lead)  # once per lead (it reads the business identity), not once per saved message
+    return [event for event, tokens in events if event['event_id'] not in reviewed and _matches(tokens, lead, domains)]
 
 
 def related(conn, lead):
     """Unreviewed saved mail with a concrete address/domain connection to this lead."""
     reviewed = set(conn.execute(select(s.mailer_event_reviews.c.event_id).where(
         s.mailer_event_reviews.c.lead_id == lead['id'])).scalars())
-    found = []
-    for event in conn.execute(select(s.mailer_events).where(s.mailer_events.c.kind.in_(RELATED_KINDS))).mappings():
-        if event['event_id'] in reviewed:
-            continue
-        if _matches(set(json.loads(event['tokens_json'])), lead):
-            found.append(dict(event))
-    return found
+    return _unreviewed_matches(_related_events(conn), lead, reviewed)
+
+
+def related_index(conn, leads):
+    """related() for many leads at once (pages listing every contact): the saved mail and the reviews are read once
+    instead of once per lead; the matching rule is the same. Returns {lead id: [events]}."""
+    events = _related_events(conn)
+    reviewed = {}
+    for event_id, lead_id in conn.execute(select(s.mailer_event_reviews.c.event_id, s.mailer_event_reviews.c.lead_id)):
+        reviewed.setdefault(lead_id, set()).add(event_id)
+    return {lead['id']: _unreviewed_matches(events, lead, reviewed.get(lead['id'], set())) for lead in leads}
 
 
 def reasons(conn, lead=None):
@@ -880,16 +917,42 @@ def retryable(conn, outbox_id):
     return bool(rows) and all(state == 'failed' and result in RETRYABLE for state, result in rows)
 
 
-def _queue(conn, campaign, root):
+def _queue(conn, campaign, root, verify=True):
+    """Every first-step message of the campaign with its send status (each one fully verified unless verify=False;
+    see _queue_items)."""
+    return list(_queue_items(conn, campaign, root, verify))
+
+
+def next_ready(conn, campaign, root):
+    """The message the mailer sends next (the first 'ready' one in queue order), or None. Messages are verified one
+    by one and the scan stops at the first sendable message, so the cost of a send no longer grows with the number of
+    prepared messages waiting behind it; every check of that message is the same as in the full queue."""
+    return next((x for x in _queue_items(conn, campaign, root) if x['status'] == 'ready'), None)
+
+
+def _queue_items(conn, campaign, root, verify=True):
+    """Each message's send status in queue order.
+
+    verify=True (every send, the dry-run plan, mail-status, a message's own page) re-verifies each message completely:
+    the whole revision history and stored content (the exact MIME message rebuilt and hashed) and the final review
+    against the current package, signature, eligibility and targeting; about 0.1-0.2 s per message.
+    verify=False (summary pages only) reports the RECORDED state: attempts, the current revision pointer, the send
+    authorization and its approval record (integrity, expiry, pacing settings), suppressions, holds, mailbox events and
+    earlier contact, without rebuilding any message. Its items carry recorded=True; a 'ready' there means every recorded
+    gate passes, and the send path still verifies the exact content before submitting (it never uses this result)."""
     from app import gmail_delivery as g
     from app.message_review import load_revisions
     from app.policy import blocked_reasons
-    items = []
     now = time.time()
-    for message in conn.execute(select(s.outbox).where(s.outbox.c.campaign == campaign, s.outbox.c.step == 0)
-                                .order_by(s.outbox.c.created_at, s.outbox.c.recipient)).mappings():
+    # The rows are read first: no read cursor (and its SQLite lock) stays open while each message is verified, so
+    # writers such as a mailbox read or an authorization are not kept waiting behind a long scan.
+    messages = conn.execute(select(s.outbox).where(s.outbox.c.campaign == campaign, s.outbox.c.step == 0)
+                            .order_by(s.outbox.c.created_at, s.outbox.c.recipient)).mappings().all()
+    for message in messages:
         message = dict(message)
         item = {'outbox_id': message['id'], 'to': message['recipient'], 'reasons': []}
+        if not verify:
+            item['recorded'] = True
         attempts = conn.execute(select(s.attempts.c.state, s.gmail_attempts.c.result).select_from(
             s.attempts.outerjoin(s.gmail_attempts, s.gmail_attempts.c.attempt_id == s.attempts.c.id)).where(
             s.attempts.c.outbox_id == message['id']).order_by(s.attempts.c.attempt_number)).all()
@@ -897,38 +960,46 @@ def _queue(conn, campaign, root):
             state, result = attempts[-1]
             item['status'] = {'accepted': 'accepted_by_gmail_api', 'failed': 'failed'}.get(state, 'unknown')
             item['result'] = result
-            items.append(item); continue
+            yield item; continue
+        history = None
         try:
-            revision = load_revisions(conn, message, root)[-1]['revision']
+            if verify:
+                history = load_revisions(conn, message, root)
+                revision = history[-1]['revision']
+            else:
+                head = conn.execute(select(s.email_revision_heads.c.revision_id).where(
+                    s.email_revision_heads.c.outbox_id == message['id'])).scalar_one_or_none()
+                require(head is not None, 'message revision pointer missing')
+                revision = {'id': head}
         except (ValueError, OSError, KeyError):
             item.update(status='unverifiable', reasons=['Stored draft or its artifacts could not be verified; not sendable.'])
-            items.append(item); continue
+            yield item; continue
         auths = g.authorization_history(conn, revision['id'])
         auth = auths[-1] if auths and auths[-1]['decision'] == 'authorized' else None
         record = _approval(conn, auth['id'], message['id']) if auth else None
         if record is None:
-            item['status'] = 'pending_approval'; items.append(item); continue
+            item['status'] = 'pending_approval'; yield item; continue
         if now >= record['expires_at']:
-            item['status'] = 'approval_expired'; items.append(item); continue
+            item['status'] = 'approval_expired'; yield item; continue
         if not _authorization_current(conn, auth):
             item['status'] = 'approval_invalid'
             item['reasons'] = ['The mailbox pacing settings changed after this approval; approve the message again.']
-            items.append(item); continue
+            yield item; continue
         lead = dict(conn.execute(select(s.leads).where(s.leads.c.id == message['lead_id'])).mappings().one())
         blocks = blocked_reasons(conn, lead, campaign=campaign, root=root) + _contacted(conn, lead, campaign)
         if blocks:
             suppressed = any(x.startswith(('Suppressed', 'Inherited suppression')) for x in blocks)
             item['status'] = 'suppressed' if suppressed else 'held'
-            item['reasons'] = blocks; items.append(item); continue
+            item['reasons'] = blocks; yield item; continue
         try:
-            g.exact_message(conn, message, revision['id'], record['final_approval_id'], root)
+            if verify:
+                g.exact_message(conn, message, revision['id'], record['final_approval_id'], root, history=history)
         except ValueError:
             item['status'] = 'approval_invalid'
             item['reasons'] = ['Approved content, package, eligibility or evidence changed; render and approve again.']
-            items.append(item); continue
+            yield item; continue
         item.update(status='ready', authorization_id=auth['id'], retry_after_refusal=bool(attempts))
-        items.append(item)
-    return items
+        yield item
 
 
 def _global(conn, config):
@@ -947,7 +1018,9 @@ def _global(conn, config):
     daily = conn.execute(select(func.count()).select_from(s.gmail_attempts).where(s.gmail_attempts.c.reserved_at > now - 86400)).scalar_one()
     window = conn.execute(select(func.count()).select_from(s.gmail_attempts).where(
         s.gmail_attempts.c.reserved_at > now - config['window_seconds'])).scalar_one()
-    return row, blocks, {'daily_remaining': max(0, config['daily_limit'] - daily),
+    # daily_limit 0: no local daily count cap; daily_remaining is then None (unlimited), never 0.
+    return row, blocks, {'daily_remaining': max(0, config['daily_limit'] - daily) if config['daily_limit'] else None,
+                         'daily_unlimited': not config['daily_limit'], 'sent_last_24h': daily,
                          'window_remaining': max(0, config['window_limit'] - window)}
 
 
@@ -1039,8 +1112,11 @@ def _set_enabled(engine, enabled, root):
         conn.execute(s.gmail_control.update().where(s.gmail_control.c.id == 1).values(enabled=int(enabled)))
 
 
-def send(path, campaign, *, limit=1, execute=False, api=None, operator=None, sleep=time.sleep):
-    """Dry-run plan by default. With execute=True: poll, gate and submit at most `limit` messages."""
+def send(path, campaign, *, limit=1, execute=False, api=None, operator=None, sleep=time.sleep, expect=None):
+    """Dry-run plan by default. With execute=True: poll, gate and submit at most `limit` messages.
+
+    expect: the outbox id the caller checked just before (automatic campaigns); when the next ready message is a
+    different one (or the caller found none), nothing is submitted and the run stops with 'queue_changed'."""
     from app import gmail_delivery as g
     from app.gmail_api import GmailAPIError
     require(type(limit) is int and 1 <= limit <= 500, 'mailer_limit_invalid')
@@ -1049,11 +1125,12 @@ def send(path, campaign, *, limit=1, execute=False, api=None, operator=None, sle
         with engine.connect() as conn:
             _, config = g.control(conn, root)
             row, blocks, quota = _global(conn, config)
-            queue = _queue(conn, campaign, root)
             coverage = _poll_state(conn, row, config)
-        ready = [x for x in queue if x['status'] == 'ready']
         if not execute:
-            budget = min(limit, quota['daily_remaining'])
+            with engine.connect() as conn:
+                queue = _queue(conn, campaign, root)
+            ready = [x for x in queue if x['status'] == 'ready']
+            budget = limit if quota['daily_remaining'] is None else min(limit, quota['daily_remaining'])
             return {'mode': 'dry-run', 'campaign': campaign, 'submissions': 0, 'gmail_requests': 0,
                     'global_blockers': blocks, 'mailbox_coverage': coverage, 'quota': quota,
                     'would_poll_first': coverage != 'fresh',
@@ -1069,17 +1146,23 @@ def send(path, campaign, *, limit=1, execute=False, api=None, operator=None, sle
                     coverage = _poll_state(conn, row, config)
                 if blocks:
                     stop = blocks; break
-                if not quota['daily_remaining']:
+                if quota['daily_remaining'] is not None and not quota['daily_remaining']:
                     stop = ['daily_limit_reached']; break
                 if coverage != 'fresh':
+                    # A read can only add stops, never make a message sendable: with nothing ready, Gmail is not read.
+                    with engine.connect() as conn:
+                        if next_ready(conn, campaign, root) is None:
+                            stop = ['nothing_ready']; break
                     read = _poll(engine, api, root)
                     if read['coverage'] != 'fresh':
                         stop = ['mailbox_reconciliation_incomplete: ' + read['poll_state']]; break
                 with engine.connect() as conn:
-                    queue = _queue(conn, campaign, root)
-                item = next((x for x in queue if x['status'] == 'ready'), None)
+                    item = next_ready(conn, campaign, root)
                 if item is None:
                     stop = ['nothing_ready']; break
+                if expect is not None and item['outbox_id'] != expect:
+                    stop = ['queue_changed: the next ready message is not the one checked before this run; '
+                            'nothing was submitted']; break
                 _set_enabled(engine, True, root)
                 try:
                     outcome = g.dispatch(engine, item['outbox_id'], item['authorization_id'], str(uuid.uuid4()), api, root)
@@ -1087,13 +1170,15 @@ def send(path, campaign, *, limit=1, execute=False, api=None, operator=None, sle
                     with engine.connect() as conn:
                         latest = conn.execute(select(s.attempts.c.id, s.attempts.c.state).where(
                             s.attempts.c.outbox_id == item['outbox_id']).order_by(s.attempts.c.attempt_number.desc())).first()
-                    outcome = {'attempt_id': latest[0], 'state': latest[1], 'provider_status': exc.status}
+                    outcome = {'attempt_id': latest[0], 'state': latest[1], 'provider_status': exc.status,
+                               **({'retry_after': exc.retry_after} if type(exc.retry_after) is int else {})}
                 except g.GmailBlocked as exc:
                     stop = ['gate_refused: ' + str(exc)]; break
                 finally:
                     _set_enabled(engine, False, root)
                 results.append({'to': item['to'], 'attempt_id': outcome['attempt_id'], 'state': outcome['state'],
-                                **({'provider_status': outcome['provider_status']} if 'provider_status' in outcome else {})})
+                                **({'provider_status': outcome['provider_status']} if 'provider_status' in outcome else {}),
+                                **({'retry_after': outcome['retry_after']} if 'retry_after' in outcome else {})})
                 with engine.begin() as conn:
                     _log(conn, 'attempt', {'operator': operator, **results[-1]})
                     if outcome.get('provider_status') in ACCOUNT_STOP:
@@ -1101,10 +1186,11 @@ def send(path, campaign, *, limit=1, execute=False, api=None, operator=None, sle
                                               'check authorization, sending limits or account restrictions before resuming.'})
                 if outcome['state'] == 'unknown' or outcome.get('provider_status') in ACCOUNT_STOP:
                     stop = ['stopped_after_' + outcome['state']]; break
-                with engine.connect() as conn:
-                    more = any(x['status'] == 'ready' for x in _queue(conn, campaign, root))
-                if number + 1 < limit and more:
-                    sleep(interval)
+                if number + 1 < limit:  # a one-message run (automatic campaigns) never scans the queue again
+                    with engine.connect() as conn:
+                        more = next_ready(conn, campaign, root) is not None
+                    if more:
+                        sleep(interval)
     finally:
         engine.dispose()
     summary = {k: sum(x['state'] == k for x in results) for k in ('accepted', 'failed', 'unknown')}
@@ -1177,23 +1263,34 @@ def resume(path, operator, notes):
 
 # ---------------------------------------------------------------- mailbox pacing
 PACING_HELP = {
-    'daily_limit': 'Messages this mailbox may submit in any 24 hours, across all campaigns.',
+    'daily_limit': 'Messages this mailbox may submit in any 24 hours, across all campaigns; 0 = no local daily count '
+                   'cap (the pacing window and Gmail\'s own limits still apply).',
     'window_limit': 'Messages allowed inside one pacing window, across all campaigns.',
     'window_seconds': 'Length of the pacing window; together with the count it sets the closest spacing.',
     'poll_max_age_seconds': 'How recent the last mailbox read must be before a send (a stale view is read first).',
 }
 
 
+def mailbox_status(path=None):
+    """The mailbox-wide part of status() (paused, blockers, limits, quota, read coverage) without verifying any
+    campaign's messages: the Automatic campaigns page refreshes every few seconds and needs only this."""
+    from app.gmail_delivery import control
+    with reading_ledger(path) as (conn, root):
+        row, config = control(conn, root)
+        _, blocks, quota = _global(conn, config)
+        coverage = _poll_state(conn, row, config)
+    return {'paused': bool(row['paused']), 'enabled': bool(row['enabled']), 'global_blockers': blocks,
+            'mailbox': {'coverage': coverage, 'history_id': row['history_id'],
+                        'last_poll_age_seconds': int(time.time() - row['last_poll_at']) if row['last_poll_at'] else None},
+            'limits': {k: config[k] for k in LIMITS}, 'quota': quota, 'emails_sent': 0}
+
+
 def pacing(path=None):
     """The mailbox-wide pacing in force, how much of it is used now, and when the next submission is allowed by it."""
     from app.gmail_delivery import control
-    engine, root = open_ledger(path)
-    try:
-        with engine.connect() as conn:
-            row, config = control(conn, root)
-            return pacing_state(conn, row, config)
-    finally:
-        engine.dispose()
+    with reading_ledger(path) as (conn, root):
+        row, config = control(conn, root)
+        return pacing_state(conn, row, config)
 
 
 def pacing_state(conn, row, config, now=None):
@@ -1204,10 +1301,12 @@ def pacing_state(conn, row, config, now=None):
     allowed, binding = now, None
     if len(in_window) >= config['window_limit']:
         allowed, binding = reserved[config['window_limit'] - 1] + config['window_seconds'], 'mailbox_window'
-    if len(reserved) >= config['daily_limit'] and reserved[config['daily_limit'] - 1] + 86400 > allowed:
+    if config['daily_limit'] and len(reserved) >= config['daily_limit'] \
+            and reserved[config['daily_limit'] - 1] + 86400 > allowed:
         allowed, binding = reserved[config['daily_limit'] - 1] + 86400, 'mailbox_daily'
     return {'limits': {k: config[k] for k in LIMITS}, 'bounds': {k: {'min': v[0], 'max': v[1]} for k, v in LIMITS.items()},
             'help': PACING_HELP, 'spacing_seconds': math.ceil(config['window_seconds'] / config['window_limit']),
+            'daily_unlimited': not config['daily_limit'],
             'sent_last_24h': len(reserved), 'sent_in_window': len(in_window),
             'next_allowed_at': allowed if binding else None, 'binding': binding,
             'last_poll_at': row['last_poll_at'], 'paused': bool(row['paused']), 'config_sha256': row['config_sha256']}
@@ -1278,50 +1377,48 @@ def _authorization_current(conn, auth):
 
 # ---------------------------------------------------------------- status
 
-def status(path=None, campaign=None):
+def status(path=None, campaign=None, verify=True):
+    """Mailbox-wide state and each campaign's queue. verify=False: the recorded queue state for summary pages (see
+    _queue_items); mail-status and every send path verify each message."""
     from app.campaigns import campaign_policy
     from app.gmail_delivery import control
-    engine, root = open_ledger(path)
-    try:
-        with engine.connect() as conn:
-            row, config = control(conn, root)
-            _, blocks, quota = _global(conn, config)
-            # Registered commercial campaigns only; inherited pilot test campaigns stay in their own records.
-            campaigns = [campaign] if campaign else sorted(
-                x['campaign'] for x in (json.loads(r) for r in conn.execute(select(s.campaign_targeting.c.record_json)).scalars())
-                if x.get('purpose') == 'commercial')
-            report = {}
-            for name in campaigns:
-                # Stored registration, so callers verify a campaign instead of assuming it from local files.
-                policy = campaign_policy(conn, name)
-                queue = _queue(conn, name, root)
-                counts = {}
-                for item in queue:
-                    counts[item['status']] = counts.get(item['status'], 0) + 1
-                report[name] = {'registered': policy['explicit'],
-                                'configuration': {k: policy[k] for k in ('purpose', 'target_countries', 'reviewer',
-                                                                         'evidence', 'record_sha256')}
-                                if policy['explicit'] else None,
-                                'counts': counts, 'remaining': counts.get('ready', 0),
-                                'messages': [{k: x[k] for k in ('to', 'status', 'reasons', 'result') if k in x} for x in queue]}
-            events = {}
-            for kind, count in conn.execute(select(s.mailer_events.c.kind, func.count()).group_by(s.mailer_events.c.kind)):
-                events[kind] = count
-            leads = {x['id']: dict(x) for x in conn.execute(select(s.leads)).mappings()}
-            targets = [leads[x] for x in set(conn.execute(select(s.outbox.c.lead_id).where(
-                s.outbox.c.campaign.in_(campaigns))).scalars()) if x in leads]
-            related_ids = {e['event_id'] for lead in targets for e in related(conn, lead)}
-            informational = sum(x not in related_ids for x in conn.execute(select(s.mailer_events.c.event_id).where(
-                s.mailer_events.c.kind.in_(['message', 'delivery_report']))).scalars())
-            stops = {'suppressions': conn.execute(select(func.count()).select_from(s.suppressions)).scalar_one(),
-                     'contact_holds': conn.execute(select(func.count()).select_from(s.gmail_contact_holds)).scalar_one()}
-            coverage = _poll_state(conn, row, config)
-        return {'ledger': str(stored_path(config['database'], root)), 'paused': bool(row['paused']), 'enabled': bool(row['enabled']),
-                'global_blockers': blocks, 'mailbox': {'coverage': coverage, 'history_id': row['history_id'],
-                'last_poll_age_seconds': int(time.time() - row['last_poll_at']) if row['last_poll_at'] else None},
-                'limits': {k: config[k] for k in LIMITS}, 'quota': quota, 'campaigns': report,
-                'mailbox_events': {'by_kind': events, 'related_pending_review': len(related_ids),
-                                   'informational_unrelated': informational},
-                'stops': stops, 'delivery': 'Gmail API acceptance only; Inbox placement is not observed.', 'emails_sent': 0}
-    finally:
-        engine.dispose()
+    with reading_ledger(path) as (conn, root):
+        row, config = control(conn, root)
+        _, blocks, quota = _global(conn, config)
+        # Registered commercial campaigns only; inherited pilot test campaigns stay in their own records.
+        campaigns = [campaign] if campaign else sorted(
+            x['campaign'] for x in (json.loads(r) for r in conn.execute(select(s.campaign_targeting.c.record_json)).scalars())
+            if x.get('purpose') == 'commercial')
+        report = {}
+        for name in campaigns:
+            # Stored registration, so callers verify a campaign instead of assuming it from local files.
+            policy = campaign_policy(conn, name)
+            queue = _queue(conn, name, root, verify)
+            counts = {}
+            for item in queue:
+                counts[item['status']] = counts.get(item['status'], 0) + 1
+            report[name] = {'registered': policy['explicit'],
+                            'configuration': {k: policy[k] for k in ('purpose', 'target_countries', 'reviewer',
+                                                                     'evidence', 'record_sha256')}
+                            if policy['explicit'] else None,
+                            'counts': counts, 'remaining': counts.get('ready', 0),
+                            'messages': [{k: x[k] for k in ('to', 'status', 'reasons', 'result') if k in x} for x in queue]}
+        events = {}
+        for kind, count in conn.execute(select(s.mailer_events.c.kind, func.count()).group_by(s.mailer_events.c.kind)):
+            events[kind] = count
+        leads = {x['id']: dict(x) for x in conn.execute(select(s.leads)).mappings()}
+        targets = [leads[x] for x in set(conn.execute(select(s.outbox.c.lead_id).where(
+            s.outbox.c.campaign.in_(campaigns))).scalars()) if x in leads]
+        related_ids = {e['event_id'] for found in related_index(conn, targets).values() for e in found}
+        informational = sum(x not in related_ids for x in conn.execute(select(s.mailer_events.c.event_id).where(
+            s.mailer_events.c.kind.in_(['message', 'delivery_report']))).scalars())
+        stops = {'suppressions': conn.execute(select(func.count()).select_from(s.suppressions)).scalar_one(),
+                 'contact_holds': conn.execute(select(func.count()).select_from(s.gmail_contact_holds)).scalar_one()}
+        coverage = _poll_state(conn, row, config)
+    return {'ledger': str(stored_path(config['database'], root)), 'paused': bool(row['paused']), 'enabled': bool(row['enabled']),
+            'global_blockers': blocks, 'mailbox': {'coverage': coverage, 'history_id': row['history_id'],
+            'last_poll_age_seconds': int(time.time() - row['last_poll_at']) if row['last_poll_at'] else None},
+            'limits': {k: config[k] for k in LIMITS}, 'quota': quota, 'campaigns': report,
+            'mailbox_events': {'by_kind': events, 'related_pending_review': len(related_ids),
+                               'informational_unrelated': informational},
+            'stops': stops, 'delivery': 'Gmail API acceptance only; Inbox placement is not observed.', 'emails_sent': 0}

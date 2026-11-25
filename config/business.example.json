@@ -6,6 +6,7 @@
   "sender_email": "REPLACE-with-your-sending-address@example.com",
   "phone": "",
   "sign_off": "Best regards,",
+  "subject_template": "A quick question for {business_name}",
   "positioning": "REPLACE with what your business does, completing 'We are <business name>, ...' (no final full stop)",
   "email_language": "English"
 }

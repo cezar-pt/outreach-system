@@ -71,15 +71,15 @@ function Register({ onDone }) {
   );
 }
 
-export default function Campaigns() {
+export default function ManualCampaigns() {
   const resource = useResource('/campaigns');
   const [adding, setAdding] = useState(false);
   return (
     <Resource resource={resource} what="Loading campaigns">
       {({ campaigns }) => (
         <Page
-          title="Campaigns"
-          subtitle="Registered targeting records with their current send-queue states."
+          title="Manual sending"
+          subtitle="Advanced: registered campaigns with their send queues, dry runs and explicit send runs (the older manual workflow)."
           actions={<Button variant="outline" size="sm" onClick={() => setAdding((x) => !x)}>{adding ? 'Close' : 'Register campaign'}</Button>}
         >
           {adding && <Register onDone={() => { setAdding(false); resource.reload(); }} />}
@@ -102,7 +102,7 @@ export default function Campaigns() {
                     <tr key={c.campaign}>
                       <td>
                         {c.registered ? (
-                          <Link to={`/campaigns/${encodeURIComponent(c.campaign)}`}>{c.campaign}</Link>
+                          <Link to={`/advanced/campaigns/${encodeURIComponent(c.campaign)}`}>{c.campaign}</Link>
                         ) : (
                           <span>{c.campaign}</span>
                         )}

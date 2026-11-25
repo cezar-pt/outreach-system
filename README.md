@@ -3,16 +3,54 @@
 > **New here? Start with [SETUP_AND_USAGE.md](SETUP_AND_USAGE.md).** It walks you from
 > installation to your first campaign, step by step, and describes every command.
 
-An evidence-based email outreach tool for small businesses. It helps you send individually
-written emails, one approved message at a time, from your own Gmail mailbox, to contacts
-who have agreed to hear from you.
+A local email outreach tool for small businesses. It sends individual, personalized first
+emails from your own Gmail mailbox, paced and with every recipient protection applied, and
+notices replies, opt-outs and bounces. It runs on your computer; nothing runs in the cloud.
 
 ```
-import contacts → save website evidence → write emails (optional mockups) → preview → approve → send → check replies
+CSV upload → campaign email (preview) → Start → paced sending → replies / opt-outs / bounces
 ```
+
+## Quick start (email-only campaigns)
+
+1. Extract the ZIP to a short folder, for example `C:\Outreach\outreach-system`.
+2. Install Python 3.12+ and PowerShell 7, then create the environments
+   ([SETUP_AND_USAGE.md, Steps 1–3](SETUP_AND_USAGE.md#step-1-install-the-software)).
+3. Copy `config\business.example.json` to `config\business.json` and fill in your business
+   (Step 4); run `mail-init` (Step 6); create your Google OAuth client (Step 7).
+4. Double-click `scripts\outreach-control.cmd` → **Start** → **Open dashboard**.
+5. **Signature**: postal address, opt-out sentence, optional banner and phone.
+   **Settings**: your name and **Connect Gmail**.
+6. **CSV uploads**: upload your contacts and **Create campaign**.
+7. **Campaigns**: write the email with personal fields, **Preview with this campaign's
+   contacts**, **Save email**, **Start**; **Pause**/**Resume** at any time.
+
+No Docker, AI key or website capture is needed for this. Details, limits and campaign
+deletion: [Your first email campaign in the dashboard](SETUP_AND_USAGE.md#your-first-email-campaign-in-the-dashboard).
 
 ## Features
 
+- **Email-only campaigns.** A campaign is created from exactly the rows of one uploaded CSV.
+  You write one subject and text with personal fields (`{{first_name}}`, `{{company}}`,
+  `{{industry}}`, `{{location}}`, `{{opening_line}}` and your own names), optional phrases
+  with fallbacks (`[[Hi {{first_name}},||Hello {{company}} team,]]`) and optional versions
+  per industry, then preview it with the campaign's real contacts. Values come only from the
+  contact's own CSV fields; a contact missing a required field is listed, never guessed.
+  Saved emails are numbered versions; saving one is the campaign-level approval. Prices,
+  attachment claims and leftover `REPLACE` placeholders are refused.
+- **Continuous, paced sending.** Each email is sent as soon as it is ready and its paced slot
+  comes; the mailbox is read for replies during the pacing wait, so reading does not
+  lengthen the interval. Local caps (seconds between a campaign's sends, sends per 24 hours
+  per campaign and per mailbox, where `0` means no local daily cap) are yours to set;
+  Gmail's own limits, Retry-After and backoff always apply. Restarts continue where they
+  stopped and never send twice.
+- **Fast, light dashboard.** Lists and summaries read recorded state without locking the
+  database; every email is fully verified when it is prepared and again right before it is
+  sent. Pages keep showing their last data (with its time) while they refresh, stop polling
+  when hidden, and offer **Retry** instead of loading forever.
+- **Campaign deletion that keeps recipients safe.** Deleting removes the campaign, its unsent
+  emails and the upload, and keeps every sent email's record, opt-outs, suppressions and
+  holds, so uploading the same list again never silently re-emails anyone.
 - **Configurable identity.** Your business name, website, sender, phone, sign-off, the
   positioning and email language the AI drafts use, and optional preview subject, signature
   alt text and preview colours live in
@@ -51,13 +89,16 @@ import contacts → save website evidence → write emails (optional mockups) �
 - **Feedback.** Replies, opt-outs and bounces stop only the contact they concern;
   unknown send outcomes block sending until reconciled, never resent. Revisions of
   addressed drafts and held messages keep their full history.
-- **Local dashboard (optional).** `python -m app dashboard` runs the everyday workflow in
-  your browser on this computer without typing commands: import contacts, capture websites,
-  create template concepts and mockup pictures, compose and preview exact emails, approve,
-  dry run, send and review replies, with a per-contact next step and setup checks. It uses
-  the same functions and checks as the commands. Sending stays locked unless explicitly
-  enabled.
-- **AI concepts (optional, your own Gemini API key).** On the dashboard's AI concepts page a
+- **Local dashboard.** The launcher (`scripts/outreach-control.cmd`) or `python -m app dashboard`
+  runs the everyday workflow in your browser on this computer in three sections: **CSV uploads** (upload a contact list,
+  check the preview counts, create a campaign from exactly those rows), **Campaigns** (write
+  and preview the email, Start / Pause / Resume, progress, recipients, delete a campaign) and
+  **Signature** (name, contact lines, banner and footer with a live preview). Connection,
+  pacing, troubleshooting and the optional advanced tools sit behind a small Settings control.
+  It uses the same functions and checks as the commands and listens only on 127.0.0.1. Sending
+  stays locked unless explicitly enabled (the launcher enables it; the mailer still starts paused).
+- **AI concepts (optional, your own Gemini API key; for businesses that offer software or website work).** Under
+  Settings → Advanced tools → Proposal mockups (AI), after you describe your business there, a
   model writes a business-specific design brief from a contact's captured website text,
   designs coordinated desktop and mobile mockups as structured layouts and drafts the
   accompanying email with a website quotation for every statement about the business. The
@@ -83,9 +124,16 @@ PostgreSQL is used only by the developer tests and is not a supported setup. Det
 
 ## Requirements
 
-Windows 10/11 with PowerShell 7, Python 3.12 or newer, Docker Desktop (for website
-capture), and a Gmail or Google Workspace mailbox with your own Google Cloud OAuth
-client. See [SETUP_AND_USAGE.md](SETUP_AND_USAGE.md).
+- Windows 10/11 with PowerShell 7 and Python 3.12 or newer (an internet connection once,
+  to install the pinned Python packages).
+- A Gmail or Google Workspace mailbox and your own Google Cloud OAuth client (desktop app).
+- Optional, only for the evidence and mockup workflow: Docker Desktop (website capture and
+  the mockup renderer) and the optional Python extras in `requirements-raster.lock.txt`.
+- Optional, only for the AI-assisted mode: your own Gemini API key and
+  `requirements-ai.lock.txt`.
+
+English is the supported language of the interface, the checks and the documentation
+([Limitations](SETUP_AND_USAGE.md#i-limitations)). See [SETUP_AND_USAGE.md](SETUP_AND_USAGE.md).
 
 ## Project layout
 
@@ -93,7 +141,7 @@ client. See [SETUP_AND_USAGE.md](SETUP_AND_USAGE.md).
 |---|---|
 | `app/` | The application (`python -m app <command>`) |
 | `config/` | Your configuration; only `*.example.json` templates are included |
-| `examples/` | Fictional example files and templates |
+| `examples/` | Fictional example files and templates (`email-contacts.example.csv` and `email-template.example.json` for email-only campaigns) |
 | `scripts/` | Helper scripts (capture, preparation, Gmail authorization) |
 | `capture-runtime/` | The isolated capture browser image |
 | `dashboard/` | The local dashboard's browser part: React sources and the prebuilt bundle in `dist/` |

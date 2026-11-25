@@ -13,7 +13,7 @@ export default function Jobs() {
   return (
     <Resource resource={resource} what="Loading jobs">
       {({ jobs }) => (
-        <Page title="Jobs" subtitle="Long-running operations, one ledger job at a time. Refreshed every 3 s.">
+        <Page title="Background tasks" subtitle="Troubleshooting: preparation, send and mailbox tasks with their logs. Refreshed every 3 s.">
           <Note>
             A job interrupted by a dashboard restart is marked interrupted and is never run again automatically. Inspect
             its log and the ledger, then start it again explicitly if it is still needed.

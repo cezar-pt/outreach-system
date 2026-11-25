@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { AFTER_LOGIN } from '../api';
 import { ErrorBox } from '../components/common';
 import { Button } from '../components/ui/Button';
 import { Field, Input } from '../components/ui/Field';
@@ -20,7 +21,16 @@ export default function Login() {
     setError(null);
     try {
       await signIn(value);
-      navigate('/', { replace: true });
+      // Back to the page whose request found the session ended (kept by api.js), otherwise the overview.
+      let next = '/';
+      try {
+        const saved = sessionStorage.getItem(AFTER_LOGIN);
+        sessionStorage.removeItem(AFTER_LOGIN);
+        if (saved && saved.startsWith('/') && !saved.startsWith('//') && !saved.startsWith('/login')) next = saved;
+      } catch {
+        /* storage unavailable */
+      }
+      navigate(next, { replace: true });
     } catch (e) {
       setError(e);
     } finally {

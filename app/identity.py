@@ -10,6 +10,10 @@ previews; leaving them out keeps the built-in subject, alt text and preview colo
 ``positioning`` (what the business does, completing "We are <business_name>, ...") and
 ``email_language`` (the language of AI-written emails) shape only new AI briefs, designs and
 email drafts; leaving them out keeps the built-in sentence and English, unchanged.
+``show_phone`` (true or false; default true) decides whether the phone number appears in the
+plain-text contacts and the signature alt text of NEW messages. Messages stored under either
+setting keep verifying (contact_variants, alt_variants); new and unsent drafts must use the
+current setting before they can be sent.
 """
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -26,11 +30,18 @@ from app.paths import ROOT
 CONFIG = Path('config/business.json')
 EXAMPLE = Path('config/business.example.json')
 FIELDS = {'version', 'business_name', 'website', 'sender_name', 'sender_email', 'phone', 'sign_off'}
-OPTIONAL = {'subject_template', 'signature_text', 'brand', 'positioning', 'email_language'}
+OPTIONAL = {'subject_template', 'signature_text', 'brand', 'positioning', 'email_language', 'show_phone'}
 DEFAULT_SUBJECT = 'Growth Opportunities for {business_name}'
 # The AI prompts' description of the sender when business.json sets none (kept word for word for existing
 # installations) and the language of AI-written emails.
 DEFAULT_POSITIONING = 'a software studio that designs and builds tailored software for small and medium businesses'
+# The built-in sentence is used only by an installation that already generated AI concepts with it (prompts stay word
+# for word). A new installation has to describe its own business before the optional AI-assisted mode can run, so it
+# is never presented to prospects as a software studio by default (positioning_state, ai_provider.status).
+AI_HISTORY = Path('output') / 'ai-concepts'
+POSITIONING_NEEDED = ('Describe what your business does before using the AI-assisted mode: fill in "Your business, '
+                      'as the AI describes it" on the Proposal mockups (AI) page (Settings → Advanced tools), or set '
+                      '"positioning" in config/business.json. Email-only campaigns do not need it.')
 DEFAULT_EMAIL_LANGUAGE = 'English'
 LANGUAGE_NAME = re.compile(r'[^\W\d_]+(?:[ -][^\W\d_]+){0,3}')
 # Colors of generated concept previews (SVG): headings/text, action button, option cards, details panel,
@@ -58,6 +69,8 @@ class Identity:
     brand: dict = field(default_factory=lambda: dict(DEFAULT_BRAND))
     positioning: str = DEFAULT_POSITIONING
     email_language: str = DEFAULT_EMAIL_LANGUAGE
+    show_phone: bool = True
+    positioning_configured: bool = False  # business.json sets "positioning" (otherwise the built-in sentence)
 
     @property
     def custom_voice(self):
@@ -73,17 +86,35 @@ class Identity:
     def closing(self):
         return f'\n\n{self.sign_off}\n{self.sender_name}\n'
 
+    def _contacts(self, phone):
+        return '\n'.join(x for x in (self.business_name, phone, self.sender_email) if x)
+
+    def _alt(self, phone):
+        if self.signature_text:
+            return self.signature_text
+        host = urlsplit(self.website).hostname
+        return ' | '.join(x for x in (f'{self.business_name} — {host}', self.sender_email, phone) if x)
+
     @property
     def contact_text(self):
-        return '\n'.join(x for x in (self.business_name, self.phone, self.sender_email) if x)
+        """Readable plain-text contacts of NEW messages: business, phone (unless show_phone is false), email."""
+        return self._contacts(self.phone if self.show_phone else '')
+
+    @property
+    def contact_variants(self):
+        """The contact texts a STORED message may carry: the current one first, then the one of the other phone
+        setting (records made before show_phone changed keep verifying; readiness still requires the current one)."""
+        return tuple(dict.fromkeys((self.contact_text, self._contacts(self.phone), self._contacts(''))))
 
     @property
     def alt(self):
         """Descriptive text for the signature artwork (alt text); configured, or built from the identity."""
-        if self.signature_text:
-            return self.signature_text
-        host = urlsplit(self.website).hostname
-        return ' | '.join(x for x in (f'{self.business_name} — {host}', self.sender_email, self.phone) if x)
+        return self._alt(self.phone if self.show_phone else '')
+
+    @property
+    def alt_variants(self):
+        """Alt texts a stored signature snapshot may carry (current first), like contact_variants."""
+        return tuple(dict.fromkeys((self.alt, self._alt(self.phone), self._alt(''))))
 
     @property
     def user_agent(self):
@@ -155,12 +186,18 @@ def _parse(path, mtime_ns, size):
             raise IdentityMissing('Business identity field "positioning" completes the sentence "We are <business_name>, '
                                   '...": at least 8 characters, without a final full stop. ' + HELP)
         extra['positioning'] = positioning
+        extra['positioning_configured'] = True
     if 'email_language' in data:
         language = _line(data, 'email_language', 40)
         if not LANGUAGE_NAME.fullmatch(language):
             raise IdentityMissing('Business identity field "email_language" names a language in words, for example '
                                   '"English" or "German". ' + HELP)
         extra['email_language'] = language
+    if 'show_phone' in data:
+        if type(data['show_phone']) is not bool:
+            raise IdentityMissing('Business identity field "show_phone" is true or false (whether the phone number '
+                                  'appears in the signature contacts of new messages). ' + HELP)
+        extra['show_phone'] = data['show_phone']
     return Identity(_line(data, 'business_name', 120), website, _line(data, 'sender_name', 80), sender,
                     _line(data, 'phone', 40, optional=True), _line(data, 'sign_off', 60), **extra)
 
@@ -175,6 +212,20 @@ def load():
     return _parse(str(path), stat.st_mtime_ns, stat.st_size)
 
 
+def positioning_state(root=ROOT):
+    """'configured' (business.json sets positioning), 'legacy' (not set, and this installation already generated AI
+    concepts with the built-in sentence, which stays in use word for word) or 'missing' (not set and no earlier AI
+    concept: the AI-assisted mode asks for it first)."""
+    if load().positioning_configured:
+        return 'configured'
+    try:
+        if any(p.is_dir() for p in (Path(root) / AI_HISTORY).glob('*/revisions')):
+            return 'legacy'
+    except OSError:
+        pass
+    return 'missing'
+
+
 def describe(sender_path=None, root=ROOT):
     """Effective personalization as configured: identity, derived text and (optionally) one sender file.
 
@@ -187,7 +238,8 @@ def describe(sender_path=None, root=ROOT):
               'identity': {'business_name': me.business_name, 'website': me.website, 'sender_name': me.sender_name,
                            'sender_email': me.sender_email, 'phone': me.phone, 'sign_off': me.sign_off,
                            'subject_template': me.subject_template, 'signature_text': me.alt, 'brand': me.brand,
-                           'positioning': me.positioning, 'email_language': me.email_language},
+                           'positioning': me.positioning, 'email_language': me.email_language,
+                           'show_phone': me.show_phone},
               'derived': {'closing': me.closing, 'contact_text': me.contact_text, 'message_domain': me.domain}}
     if sender_path is not None:
         try:

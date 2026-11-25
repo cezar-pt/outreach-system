@@ -195,8 +195,10 @@ def recipients(data,config,allowed=None):
     return message
 
 
-def exact_message(conn,message,revision_id,final_id,root,pending=None):
-    history=load_revisions(conn,message,root)
+def exact_message(conn,message,revision_id,final_id,root,pending=None,history=None):
+    # history: the message's revision history load_revisions just verified on this connection (the mailer queue passes
+    # it instead of verifying the same history twice); None loads and verifies it here.
+    history=load_revisions(conn,message,root) if history is None else history
     view=_view(conn,message,history,revision_id,final_id,root,check_attempt_history=False,ignored_attempt_id=pending)
     if not view['final_approval_usable'] or not view['is_current']:
         raise GmailBlocked('Current exact approval/package/contact/evidence is blocked.')
@@ -297,7 +299,8 @@ def _gate(conn,row,config,message,auth_id,root,pending=None):
     extra=0 if pending else 1
     if mailer:
         daily=conn.execute(select(func.count()).select_from(s.gmail_attempts).where(s.gmail_attempts.c.reserved_at>now-86400)).scalar_one()
-        if daily+extra>config['daily_limit'] or recent+extra>config['window_limit']:
+        # daily_limit 0: no local daily count cap (the window pacing below and Gmail's own limits still apply).
+        if (config['daily_limit'] and daily+extra>config['daily_limit']) or recent+extra>config['window_limit']:
             raise GmailBlocked('Configured mailer sending limits reached; continue in a later run.')
     elif used+extra>config['lifetime_limit'] or recent+extra>config['window_limit']: raise GmailBlocked('Shared controlled-test limits exhausted.')
     return data,view,now

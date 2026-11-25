@@ -8,6 +8,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, requestKey } from '../api';
+import { useNotify } from '../context';
 import { Badge, Empty, ErrorBox, JobProgress, Note, Page, Resource, Short, useResource, when } from '../components/common';
 import { ContactChoice } from '../components/EvidencePicker';
 import { Button } from '../components/ui/Button';
@@ -59,7 +60,7 @@ function Readiness({ status }) {
         <div className="mt-1 text-xs">Fonts not installed: {renderer.fonts.missing.join(', ')} (system fonts are used instead and
           named in the checks).</div>
       )}
-      {!status.ready && <div className="mt-1 text-xs">See <Link to="/setup">Setup</Link>. Nothing is replaced by a template.</div>}
+      {!status.ready && <div className="mt-1 text-xs">See <Link to="/settings/setup">Setup</Link>. Nothing is replaced by a template.</div>}
       {status.ready && <TechnicalStatus status={status} />}
     </Note>
   );
@@ -1042,6 +1043,44 @@ function RevisionView({ generation, number, lead, ready, approved, onChanged, on
   );
 }
 
+// How the optional AI-assisted mode describes this business (config/business.json "positioning" and "email_language",
+// saved with the identity file's validation and backup). A new installation must fill it in before generating; an
+// installation that already generated concepts keeps the built-in sentence until it sets its own.
+function AiIdentity({ value, onSaved }) {
+  const notify = useNotify();
+  const [positioning, setPositioning] = useState(value.positioning || '');
+  const [language, setLanguage] = useState(value.email_language || '');
+  const [error, setError] = useState(null);
+  useEffect(() => { setPositioning(value.positioning || ''); setLanguage(value.email_language || ''); }, [value.positioning, value.email_language]);
+  const changed = positioning.trim() !== (value.positioning || '') || language.trim() !== (value.email_language || '');
+  const save = async () => {
+    setError(null);
+    try {
+      await api.post('/ai/identity', { positioning: positioning.trim(), email_language: language.trim(), expected_sha256: value.config_sha256 });
+      notify({ message: 'Saved. New AI briefs, designs and drafts use it.' });
+      onSaved();
+    } catch (err) { setError(err); }
+  };
+  return (
+    <Card data-testid="ai-identity">
+      <CardTitle>Your business, as the AI describes it</CardTitle>
+      <p className="mb-3 text-sm text-gray-600">This mode proposes a software or website concept to each business. The model is told “We are <i>your business name</i>, <i>this description</i>.” Example: “a small studio that builds online ordering and booking tools for local shops”.</p>
+      {value.state === 'missing' && <Note tone="warn" className="mb-3">Not set yet: AI generation stays off until you describe your business here. Email-only campaigns do not need it.</Note>}
+      {value.state === 'legacy' && <Note className="mb-3">Not set: this installation keeps the description its earlier concepts used (“{value.built_in}”). Write your own to replace it.</Note>}
+      <div className="grid gap-3 md:grid-cols-[1fr_12rem]">
+        <Field label="What your business does" help="Completes “We are …, …”: one line, no final full stop, 8–200 characters.">
+          <Input value={positioning} maxLength={200} onChange={(e) => setPositioning(e.target.value)} />
+        </Field>
+        <Field label="Language of AI drafts" help={`Empty: ${value.default_language || 'English'}.`}>
+          <Input value={language} maxLength={40} onChange={(e) => setLanguage(e.target.value)} />
+        </Field>
+      </div>
+      <Button className="mt-3" variant="outline" disabled={!changed} onClick={save}>Save description</Button>
+      <ErrorBox error={error} className="mt-2" />
+    </Card>
+  );
+}
+
 export default function AiConcepts() {
   const status = useResource('/ai/status');
   const leads = useResource('/leads');
@@ -1065,8 +1104,10 @@ export default function AiConcepts() {
   const ready = !!status.data?.ready && !(cap && cap.limit != null && cap.used >= cap.limit);
   const html = status.data?.renderer?.mode === 'html';
   return (
-    <Page title="Proposal mockups" subtitle="A brief from their website, desktop and mobile screens, previews at email size and the email draft.">
+    <Page title="Proposal mockups" subtitle="Software and website concepts: a brief from their website, desktop and mobile screens, previews at email size and the email draft.">
+      <Note>Optional, for businesses that offer software or website work: each prospect gets a proposed software or website concept based on its own website. Email-only campaigns do not use this page.</Note>
       <Resource resource={status} what="Checking readiness">{(s) => <Readiness status={s} />}</Resource>
+      {status.data?.identity && !status.data.identity.problem && <AiIdentity value={status.data.identity} onSaved={status.reload} />}
       <Card>
         <CardTitle>Business</CardTitle>
         <Resource resource={leads} what="Loading contacts">

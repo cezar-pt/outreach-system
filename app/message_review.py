@@ -284,7 +284,8 @@ def revise_draft(engine, outbox_id, expected_revision_id, expected_revision_sha2
         report, context = _inspect(engine, package_id, approval_id, config, message["campaign"], message["step"],
                                    root, connection=conn)
         if not report["materialization_ready"]:
-            raise ValueError("Replacement package/contact/configuration is blocked; inspect email-readiness.")
+            raise ValueError("Replacement package/contact/configuration is blocked ("
+                             + ", ".join(report["local_blockers"])[:400] + "); inspect email-readiness.")
         if context["lead"]["id"] != message["lead_id"]:
             raise ValueError("Replacement must belong to the same lead and slot.")
         payload, trace, request_key = _message(context, message["campaign"], message["step"])

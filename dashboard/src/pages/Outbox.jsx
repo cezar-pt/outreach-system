@@ -7,7 +7,7 @@ export default function Outbox() {
   return (
     <Resource resource={resource} what="Loading the outbox">
       {({ messages, delivery_note }) => (
-        <Page title="Outbox" subtitle="Every materialized message in the ledger, newest first.">
+        <Page title="Outbox" subtitle="Every materialized message in the ledger, newest first. Send-queue states are the recorded gates; the exact content of a message is verified when you open it and again before it is sent.">
           {!messages.length ? <Empty>No message has been materialized yet. Approving a review batch creates them.</Empty> : (
             <Card className="overflow-auto">
               <table className="data">
@@ -18,7 +18,7 @@ export default function Outbox() {
                   {messages.map((m) => (
                     <tr key={m.id}>
                       <td><Link to={`/outbox/${m.id}`}>{m.recipient}</Link><div className="text-xs text-gray-500">{m.company}</div></td>
-                      <td className="text-xs"><Link to={`/campaigns/${encodeURIComponent(m.campaign)}`}>{m.campaign}</Link></td>
+                      <td className="text-xs"><Link to={`/advanced/campaigns/${encodeURIComponent(m.campaign)}`}>{m.campaign}</Link></td>
                       <td className="max-w-xs text-sm">{m.subject}</td>
                       <td><QueueState item={m.queue} /></td>
                       <td className="space-y-1">
